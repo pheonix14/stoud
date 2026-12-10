@@ -215,7 +215,7 @@ def runner_loop():
                     if break_media:
                         try:
                             player.add_log(f"Watchdog: Break Mode is Active. Starting Break Stream: {break_media}")
-                            player.start_stream(break_media, destinations, quality, budget_mode=budget_mode)
+                            player.start_stream(break_media, destinations, quality, budget_mode=budget_mode, portrait_mode=settings.get("portrait_mode", False))
                             settings_mgr.update_active_stream({
                                 "status": "streaming",
                                 "current_video": {"title": "Break Stream", "url": break_media},
@@ -247,7 +247,9 @@ def runner_loop():
                             budget_mode=budget_mode,
                             start_offset=start_offset,
                             duration=duration,
-                            shard_info=shard_info
+                            shard_info=shard_info,
+                            portrait_mode=settings.get("portrait_mode", False),
+                            keep_rtmp_alive=bool(next_item.get("is_shard") or current_queue)
                         )
                         settings_mgr.update_active_stream({
                             "status": "streaming",

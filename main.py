@@ -128,6 +128,7 @@ def api_start_stream():
     config = settings_mgr.get_config()
     settings = config.get("settings", {})
     budget_mode = settings.get("budget_mode", True)
+    portrait_mode = bool(data.get("portrait_mode", settings.get("portrait_mode", False)))
     
     if shard_mins is None:
         shard_mins = settings.get("shard_duration_minutes", 30)
@@ -182,7 +183,11 @@ def api_start_stream():
             first_item = items.pop(0)
             runner.current_queue = items
             runner.active_schedule_id = None
-            info = player.start_stream(first_item["url"], enabled_dests, quality, budget_mode=budget_mode)
+            info = player.start_stream(
+            first_item["url"], enabled_dests, quality,
+            budget_mode=budget_mode, portrait_mode=portrait_mode,
+            keep_rtmp_alive=bool(final_queue)
+        )
             settings_mgr.update_active_stream({
                 "status": "streaming",
                 "current_video": {"title": first_item.get("title", info.get("title")), "url": first_item["url"]},
@@ -210,7 +215,9 @@ def api_start_stream():
                     budget_mode=budget_mode,
                     start_offset=first_item.get("start_offset", 0),
                     duration=first_item.get("duration"),
-                    shard_info=shard_info
+                    shard_info=shard_info,
+                    portrait_mode=portrait_mode,
+                    keep_rtmp_alive=True
                 )
                 settings_mgr.update_active_stream({
                     "status": "streaming",
@@ -248,7 +255,11 @@ def api_start_stream():
         runner.current_queue = final_queue
         runner.active_schedule_id = None
         
-        info = player.start_stream(first_item["url"], enabled_dests, quality, budget_mode=budget_mode)
+        info = player.start_stream(
+            first_item["url"], enabled_dests, quality,
+            budget_mode=budget_mode, portrait_mode=portrait_mode,
+            keep_rtmp_alive=bool(final_queue)
+        )
         settings_mgr.update_active_stream({
             "status": "streaming",
             "current_video": {"title": first_item.get("title", info.get("title")), "url": first_item["url"]},

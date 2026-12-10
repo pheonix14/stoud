@@ -437,6 +437,17 @@ async function toggleDashboardBreakMode() {
     }
 }
 
+let portraitModeEnabled = false;
+
+function togglePortraitMode() {
+    portraitModeEnabled = !portraitModeEnabled;
+    const btn = document.getElementById("btn-portrait-mode");
+    if (btn) {
+        btn.textContent = portraitModeEnabled ? "Portrait (9:16): ON" : "Portrait (9:16): OFF";
+        btn.className = portraitModeEnabled ? "btn btn-primary" : "btn btn-secondary";
+    }
+}
+
 async function startStream() {
     const urlInput = document.getElementById("stream-url");
     const qualitySelect = document.getElementById("stream-quality");
@@ -459,7 +470,7 @@ async function startStream() {
     showToast("Launching Range Shard streaming engine...");
     
     try {
-        const payload = { url, quality, shard, shard_minutes };
+        const payload = { url, quality, shard, shard_minutes, portrait_mode: portraitModeEnabled };
         if (rtmp_url) payload.rtmp_url = rtmp_url;
         
         const response = await fetch("/api/stream/start", {

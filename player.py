@@ -14,6 +14,7 @@ import shutil
 import gc
 
 active_process = None
+rtmp_relay_process = None
 active_thread = None
 log_messages = []
 active_stream_info = {
@@ -491,6 +492,8 @@ def log_reader_thread(process):
             line = process.stderr.readline()
             if not line:
                 break
+            if isinstance(line, bytes):
+                line = line.decode("utf-8", errors="replace")
             line_str = line.strip()
             if line_str:
                 add_log(f"[FFmpeg] {line_str}")
@@ -547,9 +550,25 @@ def memory_watchdog_thread(process):
 # ============================================================
 # SHARDED STREAMING BUILDER
 # ============================================================
+def build_rtmp_relay_cmd(ffmpeg_exe, destinations, budget_mode=True):
+    """
+    Persistent RTMP relay that reads MPEG-TS from stdin and pushes one
+    continuous, unbroken stream to all enabled RTMP destinations.
+    """
+    cmd = [ffmpeg_exe, "-y", "-f", "mpegts", "-i", "pipe:0"]
+    for dest in destinations:
+        full_rtmp_url = dest['rtmp_url']
+        if dest.get('stream_key'):
+            full_rtmp_url = f"{full_rtmp_url.rstrip('/')}/{dest['stream_key']}"
+        cmd.extend(["-c", "copy"])
+        if budget_mode:
+            cmd.extend(["-max_muxing_queue_size", "256", "-flush_packets", "1"])
+        cmd.extend(["-f", "flv", full_rtmp_url])
+    return cmd
+
 def build_ffmpeg_cmd(ffmpeg_exe, video_input, audio_input, destinations, quality="copy",
                      budget_mode=True, user_agent_str=None, is_image=False,
-                     start_offset=None, duration=None):
+                     start_offset=None, duration=None, portrait_mode=False, pipe_output=False):
     """
     Constructs an ultra-optimized, memory-bounded FFmpeg command.
     
@@ -578,16 +597,16 @@ def build_ffmpeg_cmd(ffmpeg_exe, video_input, audio_input, destinations, quality
     if budget_mode:
         cmd.extend([
             "-threads", "1",
-            "-probesize", "1000000",        # 1MB probe limit
-            "-analyzeduration", "2000000",   # 2s analyze limit
+            "-probesize", "10000000",       # 10MB probe limit (supports 13-50GB MP4/MKV moov atoms)
+            "-analyzeduration", "10000000",  # 10s analyze limit
         ])
     
     # === HTTP RANGE & RECONNECT FLAGS ===
     is_http_input = video_input.startswith("http://") or video_input.startswith("https://")
     if is_http_input:
         cmd.extend([
+            "-rw_timeout", "15000000",       # 15s socket read/write timeout
             "-reconnect", "1",
-            "-reconnect_at_eof", "1",
             "-reconnect_streamed", "1",
             "-reconnect_delay_max", "30",
             "-reconnect_on_network_error", "1",
@@ -608,20 +627,17 @@ def build_ffmpeg_cmd(ffmpeg_exe, video_input, audio_input, destinations, quality
             ])
         if start_offset is not None and start_offset > 0:
             cmd.extend(["-ss", str(start_offset)])
-        cmd.extend(["-re", "-i", audio_input])
+        cmd.extend(["-i", audio_input])
         
     # === SHARD DURATION LIMIT ===
     if duration is not None and duration > 0:
         cmd.extend(["-t", str(duration)])
         
-    # === PER-DESTINATION OUTPUT ENCODING ===
-    for dest in destinations:
-        full_rtmp_url = dest['rtmp_url']
-        if dest.get('stream_key'):
-            full_rtmp_url = f"{full_rtmp_url.rstrip('/')}/{dest['stream_key']}"
-            
-        if quality == "copy":
-            # Stream Copy: Minimal CPU, zero transcoding memory overhead
+    # === OUTPUT ENCODING (PIPE OR DIRECT RTMP) ===
+    effective_quality = "transcode" if portrait_mode else quality
+
+    def append_encoding_args(target_cmd, output_fmt, output_target):
+        if effective_quality == "copy":
             copy_args = [
                 "-c:v", "copy",
                 "-c:a", "aac",
@@ -632,17 +648,13 @@ def build_ffmpeg_cmd(ffmpeg_exe, video_input, audio_input, destinations, quality
                     "-max_muxing_queue_size", "128",
                     "-flush_packets", "1"
                 ])
-                
             if audio_input:
-                cmd.extend(["-map", "0:v:0", "-map", "1:a:0"])
-                
-            cmd.extend(copy_args)
-            cmd.extend(["-f", "flv", full_rtmp_url])
+                target_cmd.extend(["-map", "0:v:0", "-map", "1:a:0"])
+            target_cmd.extend(copy_args)
+            target_cmd.extend(["-f", output_fmt, output_target])
         else:
-            # Transcoding Mode: Ultrafast H.264 constrained to Render's single core & 512MB RAM
             if audio_input:
-                cmd.extend(["-map", "0:v:0", "-map", "1:a:0"])
-                
+                target_cmd.extend(["-map", "0:v:0", "-map", "1:a:0"])
             transcode_args = [
                 "-c:v", "libx264",
                 "-preset", "ultrafast",
@@ -657,6 +669,11 @@ def build_ffmpeg_cmd(ffmpeg_exe, video_input, audio_input, destinations, quality
                 "-ar", "44100",
                 "-ac", "2"
             ]
+            if portrait_mode:
+                w, h = ("720", "1280") if budget_mode else ("1080", "1920")
+                transcode_args.extend([
+                    "-vf", f"scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2:black"
+                ])
             if budget_mode:
                 transcode_args.extend([
                     "-b:v", BUDGET_BITRATE_KB,
@@ -671,8 +688,17 @@ def build_ffmpeg_cmd(ffmpeg_exe, video_input, audio_input, destinations, quality
                     "-maxrate", "2500k",
                     "-bufsize", "5000k"
                 ])
-            cmd.extend(transcode_args)
-            cmd.extend(["-f", "flv", full_rtmp_url])
+            target_cmd.extend(transcode_args)
+            target_cmd.extend(["-f", output_fmt, output_target])
+
+    if pipe_output:
+        append_encoding_args(cmd, "mpegts", "pipe:1")
+    else:
+        for dest in destinations:
+            full_rtmp_url = dest['rtmp_url']
+            if dest.get('stream_key'):
+                full_rtmp_url = f"{full_rtmp_url.rstrip('/')}/{dest['stream_key']}"
+            append_encoding_args(cmd, "flv", full_rtmp_url)
             
     return cmd
 
@@ -680,11 +706,14 @@ def build_ffmpeg_cmd(ffmpeg_exe, video_input, audio_input, destinations, quality
 # STREAM CONTROL
 # ============================================================
 def start_stream(video_url, destinations, quality="copy", budget_mode=True,
-                 start_offset=None, duration=None, shard_info=None):
+                 start_offset=None, duration=None, shard_info=None,
+                 portrait_mode=False, keep_rtmp_alive=False):
     """
     Launch streaming with sharding support and Render free tier safeguards.
+    When keep_rtmp_alive=True (for sharded/queued streams), uses a single persistent
+    RTMP relay process so YouTube/Twitch sees one continuous unbroken stream.
     """
-    global active_process, active_thread, active_stream_info
+    global active_process, rtmp_relay_process, active_thread, active_stream_info
     
     if active_process is not None:
         raise Exception("A stream is already active. Stop it first.")
@@ -739,10 +768,12 @@ def start_stream(video_url, destinations, quality="copy", budget_mode=True,
                 f"Offset: {start_offset or 0}s | Duration: {duration or 'Full'}s")
         title = f"[Shard {shard_info.get('index')}/{shard_info.get('total')}] {title}"
         
+    use_relay = bool(keep_rtmp_alive or shard_info)
     cmd = build_ffmpeg_cmd(
         ffmpeg_exe, video_input, audio_input, enabled_dests,
         quality=quality, budget_mode=budget_mode, user_agent_str=user_agent_str,
-        is_image=is_image, start_offset=start_offset, duration=duration
+        is_image=is_image, start_offset=start_offset, duration=duration,
+        portrait_mode=portrait_mode, pipe_output=use_relay
     )
     
     add_log(f"Launching FFmpeg streaming subprocess to {len(enabled_dests)} platforms...")
@@ -757,14 +788,53 @@ def start_stream(video_url, destinations, quality="copy", budget_mode=True,
         env["MALLOC_ARENA_MAX"] = "2"
         
     try:
-        active_process = subprocess.Popen(
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.PIPE,
-            text=True,
-            startupinfo=startupinfo,
-            env=env
-        )
+        if use_relay:
+            if rtmp_relay_process is None or rtmp_relay_process.poll() is not None:
+                relay_cmd = build_rtmp_relay_cmd(ffmpeg_exe, enabled_dests, budget_mode=budget_mode)
+                rtmp_relay_process = subprocess.Popen(
+                    relay_cmd,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    startupinfo=startupinfo,
+                    env=env
+                )
+                add_log(f"[Continuous Stream] Persistent RTMP relay started (PID: {rtmp_relay_process.pid}).")
+            active_process = subprocess.Popen(
+                cmd,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                startupinfo=startupinfo,
+                env=env
+            )
+            def _pipe_feeder(src_proc, dst_proc):
+                try:
+                    while True:
+                        chunk = src_proc.stdout.read(65536)
+                        if not chunk:
+                            break
+                        if dst_proc and dst_proc.stdin and dst_proc.poll() is None:
+                            dst_proc.stdin.write(chunk)
+                            dst_proc.stdin.flush()
+                        else:
+                            break
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        src_proc.stdout.close()
+                    except Exception:
+                        pass
+            threading.Thread(target=_pipe_feeder, args=(active_process, rtmp_relay_process), daemon=True).start()
+        else:
+            active_process = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.PIPE,
+                text=True,
+                startupinfo=startupinfo,
+                env=env
+            )
     except Exception as e:
         add_log(f"Failed to start FFmpeg subprocess: {str(e)}")
         raise Exception(f"Failed to start FFmpeg subprocess: {str(e)}")
@@ -801,25 +871,29 @@ def start_stream(video_url, destinations, quality="copy", budget_mode=True,
     return active_stream_info
 
 def stop_stream():
-    global active_process, active_stream_info
-    if active_process is None:
+    global active_process, rtmp_relay_process, active_stream_info
+    if active_process is None and rtmp_relay_process is None:
         add_log("Stop Stream: No active stream is running.")
         return False
         
-    add_log(f"Stopping active stream (PID: {active_process.pid})...")
-    try:
-        active_process.terminate()
-        for _ in range(10):
-            if active_process.poll() is not None:
-                break
-            time.sleep(0.2)
-        else:
-            active_process.kill()
-            active_process.wait()
-    except Exception as e:
-        add_log(f"Error stopping stream process: {str(e)}")
+    for label, proc in [("active stream", active_process), ("RTMP relay", rtmp_relay_process)]:
+        if proc is None:
+            continue
+        add_log(f"Stopping {label} (PID: {proc.pid})...")
+        try:
+            proc.terminate()
+            for _ in range(10):
+                if proc.poll() is not None:
+                    break
+                time.sleep(0.2)
+            else:
+                proc.kill()
+                proc.wait()
+        except Exception as e:
+            add_log(f"Error stopping {label} process: {str(e)}")
         
     active_process = None
+    rtmp_relay_process = None
     active_stream_info["status"] = "idle"
     active_stream_info["title"] = None
     active_stream_info["url"] = None

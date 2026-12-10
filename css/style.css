@@ -625,3 +625,44 @@ body {
         opacity: 1;
     }
 }
+
+/* === Mobile & Portrait Phone Responsive Layout === */
+@media (max-width: 768px) {
+    .app-container,
+    .layout {
+        flex-direction: column;
+    }
+
+    .sidebar {
+        width: 100%;
+        min-height: auto;
+        border-right: none;
+        border-bottom: 1px solid var(--glass-border);
+        padding: 0.75rem 1rem;
+    }
+
+    .nav-links,
+    .sidebar nav ul {
+        display: flex;
+        flex-direction: row;
+        flex-wrap: wrap;
+        gap: 0.4rem;
+    }
+
+    .main-content {
+        padding: 1rem;
+    }
+
+    .form-row,
+    .grid-2,
+    .metrics-grid,
+    .dashboard-grid {
+        grid-template-columns: 1fr !important;
+        flex-direction: column;
+    }
+
+    .btn,
+    .form-control {
+        min-height: 44px;
+    }
+}
