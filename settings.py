@@ -1,37 +1,37 @@
-import os
-import json
 import base64
+import copy
+import json
+import os
+import tempfile
 import threading
-import urllib.request
 import urllib.error
+import urllib.parse
+import urllib.request
 
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
+
 class SettingsManager:
+    """Keep one in-memory configuration and persist changes atomically."""
+
     def __init__(self, filepath=CONFIG_PATH):
         self.filepath = filepath
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
+        self._backup_lock = threading.Lock()
         self.config = self._load_local()
-        # Attempt to pull from GitHub on initialization if enabled
+        self.config["active_stream"] = self._idle_stream()
         if self.config.get("settings", {}).get("github_backup", {}).get("enabled"):
             self.sync_from_github()
 
-    def _load_local(self):
-        if not os.path.exists(self.filepath):
-            return self._get_template_config()
-        try:
-            with open(self.filepath, "r", encoding="utf-8") as f:
-                data = json.load(f)
-                # Merge with default template so newly added fields always exist
-                defaults = self._get_template_config()
-                if "settings" in data:
-                    for k, v in defaults["settings"].items():
-                        if k not in data["settings"]:
-                            data["settings"][k] = v
-                return data
-        except Exception as e:
-            print(f"Error loading local config.json: {e}")
-            return self._get_template_config()
+    @staticmethod
+    def _idle_stream():
+        return {
+            "status": "idle",
+            "current_video": None,
+            "start_time": None,
+            "pid": None,
+            "log_file": None,
+        }
 
     def _get_template_config(self):
         render_url = os.environ.get("RENDER_EXTERNAL_URL", "")
@@ -43,20 +43,21 @@ class SettingsManager:
                         "name": "YouTube Live",
                         "rtmp_url": "rtmp://a.rtmp.youtube.com/live2",
                         "stream_key": "",
-                        "enabled": True
+                        "enabled": True,
                     }
                 ],
                 "quality": "copy",
                 "loop_current_video": False,
-                "budget_mode": True,  # Default to True for Render Free Tier
-                "auto_shard_drive": True,  # Auto-shard 50GB Drive files
-                "shard_duration_minutes": 30,  # 30-min shards optimal for Render 512MB RAM
+                "budget_mode": True,
+                "auto_shard_drive": True,
+                "shard_duration_minutes": 30,
+                "portrait_mode": False,
                 "github_backup": {
                     "enabled": False,
                     "repo": "",
                     "branch": "main",
                     "token": "",
-                    "path": "stoud-config.json"
+                    "path": "stoud-config.json",
                 },
                 "auto_ping_url": render_url,
                 "break_video_url": "",
@@ -65,222 +66,315 @@ class SettingsManager:
                 "intro_enabled": False,
                 "intro_video_url": "",
                 "outro_enabled": False,
-                "ending_video_url": ""
+                "ending_video_url": "",
             },
             "schedules": [],
             "playlists": [],
-            "saved_videos": [
-                {
-                    "id": "test-gdrive-video",
-                    "title": "Test GDrive Video (50GB Ready)",
-                    "url": "https://drive.google.com/file/d/1kGDTidwRBYEyXUmeuKmGnldu-k9wGtDu/view?usp=drive_link",
-                    "type": "gdrive"
-                }
-            ],
-            "active_stream": {
-                "status": "idle",
-                "current_video": None,
-                "start_time": None,
-                "pid": None,
-                "log_file": None
-            }
+            "saved_videos": [],
+            "active_stream": self._idle_stream(),
         }
 
-    def get_config(self):
-        # Dynamically sync from GitHub in real-time if enabled
-        if self.config.get("settings", {}).get("github_backup", {}).get("enabled"):
-            self.sync_from_github()
-            
-        fresh_config = self._load_local()
+    def _normalize_config(self, data):
+        defaults = self._get_template_config()
+        if not isinstance(data, dict):
+            data = {}
+        normalized = copy.deepcopy(defaults)
+        normalized.update({key: value for key, value in data.items() if key != "settings"})
+        supplied_settings = data.get("settings")
+        if isinstance(supplied_settings, dict):
+            normalized["settings"].update(supplied_settings)
+        for key in ("schedules", "playlists", "saved_videos"):
+            if not isinstance(normalized.get(key), list):
+                normalized[key] = []
+        if not isinstance(normalized.get("active_stream"), dict):
+            normalized["active_stream"] = self._idle_stream()
+        return normalized
+
+    def _load_local(self):
+        if not os.path.exists(self.filepath):
+            return self._get_template_config()
+        try:
+            with open(self.filepath, "r", encoding="utf-8") as config_file:
+                return self._normalize_config(json.load(config_file))
+        except Exception as exc:
+            print(f"Error loading local config.json: {exc}")
+            return self._get_template_config()
+
+    def _write_local(self, data):
+        directory = os.path.dirname(os.path.abspath(self.filepath))
+        os.makedirs(directory, exist_ok=True)
+        temp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(
+                mode="w",
+                encoding="utf-8",
+                dir=directory,
+                prefix=".config-",
+                suffix=".tmp",
+                delete=False,
+            ) as config_file:
+                temp_path = config_file.name
+                json.dump(data, config_file, indent=2)
+                config_file.flush()
+                os.fsync(config_file.fileno())
+            os.replace(temp_path, self.filepath)
+            return True
+        except Exception as exc:
+            if temp_path and os.path.exists(temp_path):
+                try:
+                    os.remove(temp_path)
+                except OSError:
+                    pass
+            print(f"Error writing config.json: {exc}")
+            return False
+
+    def get_config(self, include_secrets=False):
         with self.lock:
-            # Preserve active stream state that we track in memory
-            if "active_stream" in self.config:
-                fresh_config["active_stream"] = self.config["active_stream"]
-            self.config = fresh_config
-            return self.config
+            snapshot = copy.deepcopy(self.config)
+        if include_secrets:
+            return snapshot
+        github = snapshot.get("settings", {}).get("github_backup", {})
+        github["token_configured"] = bool(github.get("token"))
+        github["token"] = ""
+        for destination in snapshot.get("settings", {}).get("destinations", []):
+            destination["stream_key_configured"] = bool(destination.get("stream_key"))
+            destination["stream_key"] = ""
+        return snapshot
 
     def save(self):
         with self.lock:
-            try:
-                # Clear PID in saved file so it doesn't persist across restarts
-                config_to_save = json.loads(json.dumps(self.config))
-                if "active_stream" in config_to_save:
-                    config_to_save["active_stream"]["pid"] = None
-                
-                with open(self.filepath, "w", encoding="utf-8") as f:
-                    json.dump(config_to_save, f, indent=2)
-            except Exception as e:
-                print(f"Error writing config.json: {e}")
+            config_to_save = copy.deepcopy(self.config)
+            config_to_save["active_stream"] = self._idle_stream()
+            if not self._write_local(config_to_save):
                 return False
-        
-        # Trigger GitHub Backup in a separate thread if enabled
-        if self.config.get("settings", {}).get("github_backup", {}).get("enabled"):
+            enabled = self.config.get("settings", {}).get("github_backup", {}).get("enabled")
+        if enabled:
             threading.Thread(target=self._backup_to_github, daemon=True).start()
         return True
 
-    def sync_from_github(self):
-        gh = self.config.get("settings", {}).get("github_backup", {})
-        repo = gh.get("repo")
-        token = gh.get("token")
-        branch = gh.get("branch", "main")
-        path = gh.get("path", "stoud-config.json")
+    def sync_from_github(self, force=True):
+        """Pull the configured backup once at startup or on an explicit user request."""
+        del force
+        with self._backup_lock:
+            with self.lock:
+                github = copy.deepcopy(self.config.get("settings", {}).get("github_backup", {}))
+            repo = (github.get("repo") or "").strip()
+            token = (github.get("token") or "").strip()
+            branch = (github.get("branch") or "main").strip()
+            path = (github.get("path") or "stoud-config.json").strip()
+            if not repo or not token:
+                return False
 
-        if not repo or not token:
-            return False
-
-        headers = {
-            "Authorization": f"token {token}",
-            "Accept": "application/vnd.github.v3+json",
-            "User-Agent": "Stoud-v3-Backup-Client"
-        }
-
-        url = f"https://api.github.com/repos/{repo}/contents/{path}?ref={branch}"
-        req = urllib.request.Request(url, headers=headers, method="GET")
-        try:
-            with urllib.request.urlopen(req) as resp:
-                resp_data = json.loads(resp.read().decode())
-                content_b64 = resp_data.get("content", "")
-                if content_b64:
-                    config_str = base64.b64decode(content_b64.encode('utf-8')).decode('utf-8')
-                    remote_config = json.loads(config_str)
-                    
-                    with self.lock:
-                        current_active_stream = self.config.get("active_stream", {})
-                        self.config = remote_config
-                        if "active_stream" in self.config:
-                            if current_active_stream.get("status") == "streaming" and self.config["active_stream"].get("status") == "idle":
-                                self.config["active_stream"] = current_active_stream
-                                
-                    with open(self.filepath, "w", encoding="utf-8") as f:
-                        json.dump(remote_config, f, indent=2)
-                    print("GitHub Data Sync: Successfully pulled configuration from GitHub.")
-                    return True
-        except Exception as e:
-            print(f"GitHub Data Sync: Failed to pull config from GitHub (falling back to local): {str(e)}")
-        return False
+            encoded_path = urllib.parse.quote(path, safe="/")
+            url = f"https://api.github.com/repos/{repo}/contents/{encoded_path}?ref={urllib.parse.quote(branch)}"
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "Stoud-Config-Backup",
+            }
+            try:
+                request = urllib.request.Request(url, headers=headers, method="GET")
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    remote_data = json.loads(response.read().decode("utf-8"))
+                content = remote_data.get("content", "")
+                remote_config = json.loads(base64.b64decode(content).decode("utf-8"))
+                remote_config = self._normalize_config(remote_config)
+                with self.lock:
+                    current_settings = self.config.get("settings", {})
+                    remote_settings = remote_config.setdefault("settings", {})
+                    old_backup = current_settings.get("github_backup", {})
+                    new_backup = remote_settings.setdefault("github_backup", {})
+                    if not new_backup.get("token"):
+                        new_backup["token"] = old_backup.get("token", "")
+                    old_destinations = {
+                        item.get("id"): item for item in current_settings.get("destinations", [])
+                    }
+                    for destination in remote_settings.get("destinations", []):
+                        previous = old_destinations.get(destination.get("id"), {})
+                        if not destination.get("stream_key"):
+                            destination["stream_key"] = previous.get("stream_key", "")
+                    remote_config["active_stream"] = self._idle_stream()
+                    self.config = remote_config
+                    return self._write_local(copy.deepcopy(remote_config))
+            except Exception as exc:
+                print(f"GitHub config sync failed: {exc}")
+                return False
 
     def _backup_to_github(self):
-        gh = self.config.get("settings", {}).get("github_backup", {})
-        repo = gh.get("repo")
-        token = gh.get("token")
-        branch = gh.get("branch", "main")
-        path = gh.get("path", "stoud-config.json")
+        with self._backup_lock:
+            with self.lock:
+                config_snapshot = copy.deepcopy(self.config)
+            github = config_snapshot.get("settings", {}).get("github_backup", {})
+            repo = (github.get("repo") or "").strip()
+            token = (github.get("token") or "").strip()
+            branch = (github.get("branch") or "main").strip()
+            path = (github.get("path") or "stoud-config.json").strip()
+            if not repo or not token:
+                return False
 
-        if not repo or not token:
-            return
+            config_snapshot["active_stream"] = self._idle_stream()
+            backup_settings = config_snapshot.setdefault("settings", {}).setdefault("github_backup", {})
+            backup_settings["token"] = ""
+            for destination in config_snapshot.get("settings", {}).get("destinations", []):
+                destination["stream_key"] = ""
+            encoded_path = urllib.parse.quote(path, safe="/")
+            api_root = f"https://api.github.com/repos/{repo}/contents/{encoded_path}"
+            headers = {
+                "Authorization": f"Bearer {token}",
+                "Accept": "application/vnd.github+json",
+                "User-Agent": "Stoud-Config-Backup",
+            }
+            existing_sha = None
+            try:
+                get_request = urllib.request.Request(
+                    f"{api_root}?ref={urllib.parse.quote(branch)}",
+                    headers=headers,
+                    method="GET",
+                )
+                with urllib.request.urlopen(get_request, timeout=10) as response:
+                    existing_sha = json.loads(response.read().decode("utf-8")).get("sha")
+            except urllib.error.HTTPError as exc:
+                if exc.code != 404:
+                    print(f"GitHub backup lookup failed: {exc}")
+                    return False
+            except Exception as exc:
+                print(f"GitHub backup lookup failed: {exc}")
+                return False
 
-        headers = {
-            "Authorization": f"token {token}",
-            "Accept": "application/vnd.github.v3+json",
-            "User-Agent": "Stoud-v3-Backup-Client"
-        }
-
-        sha = None
-        url = f"https://api.github.com/repos/{repo}/contents/{path}?ref={branch}"
-        req = urllib.request.Request(url, headers=headers, method="GET")
-        try:
-            with urllib.request.urlopen(req) as resp:
-                resp_data = json.loads(resp.read().decode())
-                sha = resp_data.get("sha")
-        except urllib.error.HTTPError as e:
-            if e.code != 404:
-                print(f"GitHub Backup: Error checking file SHA: {e.reason} ({e.code})")
-                return
-        except Exception as e:
-            print(f"GitHub Backup: Error checking file SHA: {str(e)}")
-            return
-
-        put_url = f"https://api.github.com/repos/{repo}/contents/{path}"
-        with self.lock:
-            clean_config = json.loads(json.dumps(self.config))
-            if "active_stream" in clean_config:
-                clean_config["active_stream"]["pid"] = None
-                
-            config_bytes = json.dumps(clean_config, indent=2).encode('utf-8')
-            
-        content_b64 = base64.b64encode(config_bytes).decode('utf-8')
-        
-        payload = {
-            "message": "Auto-update config from Stoud v3",
-            "content": content_b64,
-            "branch": branch
-        }
-        if sha:
-            payload["sha"] = sha
-
-        payload_bytes = json.dumps(payload).encode('utf-8')
-        headers["Content-Type"] = "application/json"
-
-        put_req = urllib.request.Request(put_url, data=payload_bytes, headers=headers, method="PUT")
-        try:
-            with urllib.request.urlopen(put_req) as resp:
-                print(f"GitHub Backup: Successfully synced config to GitHub ({repo}/{path})")
-        except Exception as e:
-            print(f"GitHub Backup: Failed uploading config: {str(e)}")
+            payload = {
+                "message": "Update Stoud configuration backup",
+                "content": base64.b64encode(
+                    json.dumps(config_snapshot, indent=2).encode("utf-8")
+                ).decode("ascii"),
+                "branch": branch,
+            }
+            if existing_sha:
+                payload["sha"] = existing_sha
+            headers["Content-Type"] = "application/json"
+            put_request = urllib.request.Request(
+                api_root,
+                data=json.dumps(payload).encode("utf-8"),
+                headers=headers,
+                method="PUT",
+            )
+            try:
+                with urllib.request.urlopen(put_request, timeout=10):
+                    return True
+            except Exception as exc:
+                print(f"GitHub config backup failed: {exc}")
+                return False
 
     def update_settings(self, settings_dict):
-        self.config["settings"].update(settings_dict)
+        if not isinstance(settings_dict, dict):
+            return False
+        with self.lock:
+            current_settings = self.config.setdefault("settings", {})
+            incoming = copy.deepcopy(settings_dict)
+            incoming_backup = incoming.get("github_backup")
+            current_backup = current_settings.get("github_backup", {})
+            if isinstance(incoming_backup, dict) and not incoming_backup.get("token"):
+                incoming_backup["token"] = current_backup.get("token", "")
+            incoming_destinations = incoming.get("destinations")
+            if isinstance(incoming_destinations, list):
+                previous_destinations = {
+                    item.get("id"): item for item in current_settings.get("destinations", [])
+                }
+                for destination in incoming_destinations:
+                    destination.pop("stream_key_configured", None)
+                    previous = previous_destinations.get(destination.get("id"), {})
+                    if not destination.get("stream_key"):
+                        destination["stream_key"] = previous.get("stream_key", "")
+            current_settings.update(incoming)
         return self.save()
 
     def get_settings(self):
-        return self.config.get("settings", {})
+        with self.lock:
+            return copy.deepcopy(self.config.get("settings", {}))
 
     def get_schedules(self):
-        if self.config.get("settings", {}).get("github_backup", {}).get("enabled"):
-            self.sync_from_github()
-        return self.config.get("schedules", [])
+        with self.lock:
+            return copy.deepcopy(self.config.get("schedules", []))
 
     def add_schedule(self, schedule_dict):
-        self.config["schedules"].append(schedule_dict)
+        with self.lock:
+            self.config.setdefault("schedules", []).append(copy.deepcopy(schedule_dict))
         return self.save()
 
     def delete_schedule(self, schedule_id):
-        self.config["schedules"] = [s for s in self.config["schedules"] if s.get("id") != schedule_id]
-        return self.save()
+        with self.lock:
+            schedules = self.config.setdefault("schedules", [])
+            original_count = len(schedules)
+            self.config["schedules"] = [item for item in schedules if item.get("id") != schedule_id]
+            changed = len(self.config["schedules"]) != original_count
+        return self.save() if changed else False
 
     def update_schedule_status(self, schedule_id, status):
-        for s in self.config["schedules"]:
-            if s.get("id") == schedule_id:
-                s["status"] = status
-                break
+        with self.lock:
+            schedule = next(
+                (item for item in self.config.setdefault("schedules", []) if item.get("id") == schedule_id),
+                None,
+            )
+            if schedule is None:
+                return False
+            schedule["status"] = status
         return self.save()
 
     def get_playlists(self):
-        if self.config.get("settings", {}).get("github_backup", {}).get("enabled"):
-            self.sync_from_github()
-        return self.config.get("playlists", [])
+        with self.lock:
+            return copy.deepcopy(self.config.get("playlists", []))
 
     def add_playlist(self, playlist_dict):
-        self.config["playlists"].append(playlist_dict)
+        with self.lock:
+            self.config.setdefault("playlists", []).append(copy.deepcopy(playlist_dict))
         return self.save()
 
     def delete_playlist(self, playlist_id):
-        self.config["playlists"] = [p for p in self.config["playlists"] if p.get("id") != playlist_id]
-        return self.save()
+        with self.lock:
+            playlists = self.config.setdefault("playlists", [])
+            original_count = len(playlists)
+            self.config["playlists"] = [item for item in playlists if item.get("id") != playlist_id]
+            changed = len(self.config["playlists"]) != original_count
+        return self.save() if changed else False
 
     def update_playlist(self, playlist_id, playlist_dict):
-        for i, p in enumerate(self.config["playlists"]):
-            if p.get("id") == playlist_id:
-                self.config["playlists"][i] = playlist_dict
-                break
+        with self.lock:
+            playlists = self.config.setdefault("playlists", [])
+            index = next(
+                (idx for idx, item in enumerate(playlists) if item.get("id") == playlist_id),
+                None,
+            )
+            if index is None:
+                return False
+            playlists[index] = copy.deepcopy(playlist_dict)
         return self.save()
 
     def get_saved_videos(self):
-        if self.config.get("settings", {}).get("github_backup", {}).get("enabled"):
-            self.sync_from_github()
-        return self.config.get("saved_videos", [])
+        with self.lock:
+            return copy.deepcopy(self.config.get("saved_videos", []))
 
     def add_saved_video(self, video_dict):
-        self.config["saved_videos"].append(video_dict)
+        with self.lock:
+            self.config.setdefault("saved_videos", []).append(copy.deepcopy(video_dict))
         return self.save()
 
     def delete_saved_video(self, video_id):
-        self.config["saved_videos"] = [v for v in self.config["saved_videos"] if v.get("id") != video_id]
-        return self.save()
+        with self.lock:
+            videos = self.config.setdefault("saved_videos", [])
+            original_count = len(videos)
+            self.config["saved_videos"] = [item for item in videos if item.get("id") != video_id]
+            changed = len(self.config["saved_videos"]) != original_count
+        return self.save() if changed else False
 
     def get_active_stream(self):
-        return self.config.get("active_stream", {})
+        with self.lock:
+            return copy.deepcopy(self.config.get("active_stream", {}))
 
     def update_active_stream(self, active_dict):
-        self.config["active_stream"].update(active_dict)
-        return self.save()
+        """Runtime stream state is memory-only; it should not hit disk every few seconds."""
+        if not isinstance(active_dict, dict):
+            return False
+        with self.lock:
+            self.config.setdefault("active_stream", self._idle_stream()).update(
+                copy.deepcopy(active_dict)
+            )
+        return True

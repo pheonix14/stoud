@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Stoud v3 - Live Streaming Cockpit (50GB Shard Edition)</title>
+    <title>Stoud 3.5.0 - Live Stream Dashboard</title>
     <link rel="stylesheet" href="/css/style.css">
 </head>
 <body>
@@ -19,7 +19,7 @@
                     <rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect>
                 </svg>
             </div>
-            <div class="logo-text">Stoud v3</div>
+            <div class="logo-text">Stoud 3.5</div>
         </div>
         <ul class="nav-menu">
             <li class="nav-item active">
@@ -54,7 +54,7 @@
             </li>
         </ul>
         <div class="sidebar-footer">
-            Stoud v3.4.0 (Render Free Tier)
+            Stoud 3.5.0
         </div>
     </div>
 
@@ -80,7 +80,7 @@
         </div>
 
         <!-- Cockpit Layout Grid -->
-        <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 2rem;">
+            <div class="dashboard-layout" style="display: grid; grid-template-columns: 1fr 1fr; gap: 2rem;">
             <!-- Left Side Control Panel -->
             <div style="display: flex; flex-direction: column; gap: 2rem;">
                 
@@ -167,7 +167,7 @@
                         <div id="drive-shard-helper" style="display: none; background: rgba(59, 130, 246, 0.08); border: 1px solid rgba(59, 130, 246, 0.25); border-radius: 10px; padding: 0.85rem;">
                             <div style="display: flex; align-items: center; justify-content: space-between; margin-bottom: 0.5rem;">
                                 <div style="display: flex; align-items: center; gap: 0.5rem;">
-                                    <span style="font-size: 1rem;">⚡</span>
+                                    <span class="shard-mark" aria-hidden="true">S</span>
                                     <strong style="color: #93c5fd; font-size: 0.9rem;">Auto-Shard Engine (Google Drive & YouTube)</strong>
                                 </div>
                                 <span id="drive-filesize-badge" class="video-badge gdrive" style="font-size: 0.75rem;">Probing...</span>

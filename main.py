@@ -4,12 +4,12 @@ import time
 import gc
 from flask import Flask, jsonify, request, render_template, send_from_directory
 from werkzeug.utils import secure_filename
-from settings import SettingsManager
 import player
 import runner
 
 app = Flask(__name__, template_folder='pages')
-settings_mgr = SettingsManager()
+settings_mgr = runner.settings_mgr
+APP_VERSION = "3.5.0"
 
 UPLOAD_FOLDER = os.path.join(os.getcwd(), 'uploads')
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
@@ -60,7 +60,7 @@ def settings_route():
 # 1. Player Status & Health
 @app.route('/api/status', methods=['GET'])
 def get_status():
-    status = player.get_live_status()
+    status = player.get_live_status(request.args.get("after_log_id", type=int))
     status["queue"] = [item for item in runner.current_queue]
     status["active_schedule_id"] = runner.active_schedule_id
     config = settings_mgr.get_config()
@@ -119,13 +119,14 @@ def api_start_stream():
     url = data.get("url")
     quality = data.get("quality", "copy")
     custom_rtmp = data.get("rtmp_url")
+    destination_id = data.get("destination_id")
     force_shard = data.get("shard", None)
     shard_mins = data.get("shard_minutes", None)
     
     if not url:
         return jsonify({"success": False, "error": "URL parameter is required"}), 400
         
-    config = settings_mgr.get_config()
+    config = settings_mgr.get_config(include_secrets=True)
     settings = config.get("settings", {})
     budget_mode = settings.get("budget_mode", True)
     portrait_mode = bool(data.get("portrait_mode", settings.get("portrait_mode", False)))
@@ -133,7 +134,12 @@ def api_start_stream():
     if shard_mins is None:
         shard_mins = settings.get("shard_duration_minutes", 30)
     else:
-        shard_mins = int(shard_mins)
+        try:
+            shard_mins = int(shard_mins)
+        except (TypeError, ValueError):
+            return jsonify({"success": False, "error": "Shard length must be a whole number of minutes."}), 400
+    if not 1 <= shard_mins <= 180:
+        return jsonify({"success": False, "error": "Shard length must be between 1 and 180 minutes."}), 400
         
     if custom_rtmp:
         destinations = [{
@@ -143,6 +149,13 @@ def api_start_stream():
             "stream_key": "",
             "enabled": True
         }]
+    elif destination_id and destination_id != "custom":
+        destinations = [
+            destination for destination in settings.get("destinations", [])
+            if destination.get("id") == destination_id and destination.get("enabled")
+        ]
+        if not destinations:
+            return jsonify({"success": False, "error": "Selected destination is missing or disabled."}), 400
     else:
         destinations = settings.get("destinations", [])
         
@@ -158,6 +171,7 @@ def api_start_stream():
     
     try:
         # Determine whether to use sharded queue
+        info = None
         is_gdrive = "drive.google.com" in url
         is_youtube = ("youtube.com" in url or "youtu.be" in url) and ("list=" not in url and "playlist" not in url)
         auto_shard_setting = settings.get("auto_shard_drive", True)
@@ -200,7 +214,14 @@ def api_start_stream():
             media_label = "YouTube Video" if is_youtube else "Google Drive Video"
             player.add_log(f"[Sharder] Triggering Sharded Stream Pipeline for {media_label} ({shard_mins}m per shard)...")
             runner.current_queue = []
-            success, shard_count = runner.add_sharded_to_queue(url, data.get("title", media_label), shard_duration_minutes=shard_mins)
+            success, shard_count = runner.add_sharded_to_queue(
+                url,
+                data.get("title", media_label),
+                shard_duration_minutes=shard_mins,
+                info=info if is_youtube else None,
+            )
+            if not success or not runner.current_queue:
+                return jsonify({"success": False, "error": "Could not build a safe shard plan. Check the video link and its duration."}), 400
             
             if runner.current_queue:
                 first_item = runner.current_queue.pop(0)
@@ -221,7 +242,14 @@ def api_start_stream():
                 )
                 settings_mgr.update_active_stream({
                     "status": "streaming",
-                    "current_video": {"title": first_item.get("title"), "url": first_item["url"]},
+                    "current_video": {
+                        "title": first_item.get("title"),
+                        "url": first_item["url"],
+                        "is_shard": bool(first_item.get("is_shard")),
+                        "original_url": first_item.get("original_url"),
+                        "base_title": first_item.get("base_title"),
+                        "shard_duration_minutes": first_item.get("shard_duration_minutes"),
+                    },
                     "start_time": info.get("start_time")
                 })
                 return jsonify({
@@ -303,13 +331,20 @@ def api_shard_video_queue():
     data = request.json or {}
     url = data.get("url")
     title = data.get("title", "Sharded Video")
-    shard_mins = int(data.get("shard_minutes", 30))
+    try:
+        shard_mins = int(data.get("shard_minutes", 30))
+    except (TypeError, ValueError):
+        return jsonify({"success": False, "error": "Shard length must be a whole number of minutes."}), 400
+    if not 1 <= shard_mins <= 180:
+        return jsonify({"success": False, "error": "Shard length must be between 1 and 180 minutes."}), 400
     
     if not url:
         return jsonify({"success": False, "error": "URL is required"}), 400
         
     success, count = runner.add_sharded_to_queue(url, title, shard_duration_minutes=shard_mins)
-    return jsonify({"success": success, "total_shards": count})
+    if not success:
+        return jsonify({"success": False, "error": "Could not build a safe shard plan. Check the video link and its duration."}), 400
+    return jsonify({"success": True, "total_shards": count})
 
 @app.route('/api/queue/<int:idx>', methods=['DELETE'])
 def api_remove_queue(idx):
@@ -326,6 +361,13 @@ def api_clear_queue():
 @app.route('/api/config', methods=['GET'])
 def get_config():
     return jsonify(settings_mgr.get_config())
+
+@app.route('/api/config/sync', methods=['POST'])
+def sync_config():
+    success = settings_mgr.sync_from_github()
+    if not success:
+        return jsonify({"success": False, "error": "GitHub sync failed. Check the repository, branch, file path, and token."}), 400
+    return jsonify({"success": True})
 
 @app.route('/api/settings', methods=['POST'])
 def api_update_settings():
@@ -365,7 +407,7 @@ def delete_schedule(schedule_id):
 
 @app.route('/api/schedules/<schedule_id>/run', methods=['POST'])
 def run_schedule_now(schedule_id):
-    config = settings_mgr.get_config()
+    config = settings_mgr.get_config(include_secrets=True)
     schedules = config.get("schedules", [])
     schedule = next((s for s in schedules if s.get("id") == schedule_id), None)
     
@@ -460,7 +502,7 @@ def api_health():
     """Endpoint for Render health checks and uptime pingers."""
     return jsonify({
         "status": "healthy",
-        "app": "Stoud v3.4.0 (50GB Shard Edition)",
+        "app": f"Stoud v{APP_VERSION}",
         "ram_available_mb": player.get_available_memory_mb(),
         "disk_available_mb": player.get_available_disk_mb(),
         "is_streaming": player.active_process is not None,
@@ -489,7 +531,7 @@ def run_dev_server():
     if os.environ.get("WERKZEUG_RUN_MAIN") and "WERKZEUG_SERVER_FD" not in os.environ:
         os.environ.pop("WERKZEUG_RUN_MAIN", None)
     port = int(os.environ.get("PORT", 5000))
-    print(f"Stoud v3 running at http://0.0.0.0:{port}")
+    print(f"Stoud {APP_VERSION} running at http://0.0.0.0:{port}")
     app.run(host='0.0.0.0', port=port, debug=False, use_reloader=False)
 
 

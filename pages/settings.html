@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Stoud v3 - Settings (50GB Shard Edition)</title>
+    <title>Stoud 3.5.0 - Settings</title>
     <link rel="stylesheet" href="/css/style.css">
 </head>
 <body>
@@ -19,7 +19,7 @@
                     <rect x="1" y="5" width="15" height="14" rx="2" ry="2"></rect>
                 </svg>
             </div>
-            <div class="logo-text">Stoud v3</div>
+            <div class="logo-text">Stoud 3.5</div>
         </div>
         <ul class="nav-menu">
             <li class="nav-item">
@@ -54,7 +54,7 @@
             </li>
         </ul>
         <div class="sidebar-footer">
-            Stoud v3.4.0 (Render Free Tier)
+            Stoud 3.5.0
         </div>
     </div>
 
@@ -231,12 +231,16 @@
 
         <!-- GitHub config sync settings -->
         <div class="card">
-            <div class="card-title">GitHub Config Autosave Sync (Real-time storage)</div>
+            <div class="card-title">GitHub configuration backup</div>
             <div style="display: flex; flex-direction: column; gap: 1.25rem;">
-                <div style="display: flex; align-items: center; gap: 0.75rem;">
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap;">
+                    <div style="display: flex; align-items: center; gap: 0.75rem;">
                     <input type="checkbox" id="git-enabled" style="width: 18px; height: 18px; cursor: pointer;" onchange="toggleGitFields()">
-                    <label for="git-enabled" style="font-weight: 600; cursor: pointer;">Enable GitHub configuration autosave sync</label>
+                    <label for="git-enabled" style="font-weight: 600; cursor: pointer;">Back up saved configuration to GitHub</label>
+                    </div>
+                    <button type="button" class="btn btn-secondary" id="git-sync-button" onclick="syncConfigNow()">Sync now</button>
                 </div>
+                <div id="git-sync-status" role="status" style="color: var(--text-secondary); font-size: 0.85rem;"></div>
                 
                 <div id="git-fields-container" style="display: none; flex-direction: column; gap: 1.25rem; border-top: 1px solid var(--glass-border); padding-top: 1.25rem;">
                     <div class="form-row">
@@ -263,7 +267,7 @@
             </div>
         </div>
 
-        <button class="btn btn-primary" style="width: 100%; padding: 1rem; font-size: 1.05rem;" onclick="saveAllSettings()">
+        <button id="save-settings-button" class="btn btn-primary" style="width: 100%; padding: 1rem; font-size: 1.05rem;" onclick="saveAllSettings()">
             Save Configuration Changes
         </button>
     </div>

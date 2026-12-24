@@ -14,6 +14,7 @@ current_queue = []
 active_schedule_id = None
 auto_ping_thread = None
 cleanup_thread = None
+settings_mgr = SettingsManager()
 
 def get_current_time():
     return datetime.datetime.now()
@@ -27,20 +28,28 @@ def parse_schedule_time(time_str):
         print(f"Error parsing schedule time '{time_str}': {e}")
         return None
 
-def add_sharded_to_queue(url, title, shard_duration_minutes=30):
+def add_sharded_to_queue(url, title, shard_duration_minutes=30, info=None):
     """
     Split a 50GB Google Drive or long video into sequential playback shards.
     Each shard is streamed with Range headers and fresh URL tokens.
     """
     global current_queue
-    player.add_log(f"[Sharder] Inspecting video for 50GB sharded plan: {url}")
-    
-    info = player.inspect_media(url)
+    if not url:
+        return False, 0
+    try:
+        shard_duration_minutes = int(shard_duration_minutes)
+    except (TypeError, ValueError):
+        return False, 0
+    if not 1 <= shard_duration_minutes <= 180:
+        return False, 0
+
+    player.add_log(f"[Sharder] Inspecting video for a {shard_duration_minutes}-minute shard plan.")
+    info = info or player.inspect_media(url)
     duration = info.get("duration")
     size_gb = info.get("filesize_gb")
     video_title = title or info.get("title") or "Sharded Video"
     
-    shard_secs = int(shard_duration_minutes * 60)
+    shard_secs = shard_duration_minutes * 60
     
     if duration and duration > shard_secs:
         total_shards = math.ceil(duration / shard_secs)
@@ -62,6 +71,8 @@ def add_sharded_to_queue(url, title, shard_duration_minutes=30):
                 "shard_index": i + 1,
                 "shard_total": total_shards,
                 "original_url": url,
+                "base_title": video_title,
+                "shard_duration_minutes": shard_duration_minutes,
                 "is_shard": True
             }
             current_queue.append(shard_item)
@@ -69,6 +80,9 @@ def add_sharded_to_queue(url, title, shard_duration_minutes=30):
         player.add_log(f"[Sharder] Successfully queued {total_shards} shards for seamless 24/7 streaming.")
         return True, total_shards
     else:
+        if not duration and (size_gb or 0) >= 1.0:
+            player.add_log("[Sharder] Could not confirm the video duration. Refusing to send a large file as one unsharded stream.")
+            return False, 0
         # File has unknown duration or is shorter than shard duration: queue as single range-sharded stream
         video_type = "gdrive" if "drive.google.com" in url else "direct"
         item = {
@@ -99,7 +113,6 @@ def add_to_queue(url, title, auto_shard=None):
             return False
             
     # Check settings for auto-sharding Drive & long YouTube files
-    settings_mgr = SettingsManager()
     cfg = settings_mgr.get_config().get("settings", {})
     should_shard = auto_shard if auto_shard is not None else cfg.get("auto_shard_drive", True)
     shard_mins = cfg.get("shard_duration_minutes", 30)
@@ -108,7 +121,7 @@ def add_to_queue(url, title, auto_shard=None):
     if should_shard and is_streamable:
         info = player.inspect_media(url)
         if (info.get("duration") and info.get("duration") > shard_mins * 60) or "drive.google.com" in url:
-            success, _ = add_sharded_to_queue(url, title, shard_duration_minutes=shard_mins)
+            success, _ = add_sharded_to_queue(url, title, shard_duration_minutes=shard_mins, info=info)
             return success
 
     video_type = "youtube" if ("youtube.com" in url or "youtu.be" in url) else ("gdrive" if "drive.google.com" in url else "direct")
@@ -131,11 +144,9 @@ def pinger_loop():
     Pings the public Render service URL to prevent the 15-minute idle spin-down.
     """
     print("Auto-pinger thread started.")
-    settings_mgr = SettingsManager()
-    
     while runner_running:
         try:
-            config = settings_mgr._load_local()
+            config = settings_mgr.get_config(include_secrets=True)
             ping_url = config.get("settings", {}).get("auto_ping_url", "").strip()
             
             # Auto-detect Render external URL if not manually configured
@@ -176,12 +187,11 @@ def disk_cleanup_loop():
 
 def runner_loop():
     global runner_running, current_queue, active_schedule_id
-    settings_mgr = SettingsManager()
     print("Background runner and watchdog loop started.")
     
     while runner_running:
         try:
-            config = settings_mgr.get_config()
+            config = settings_mgr.get_config(include_secrets=True)
             schedules = config.get("schedules", [])
             settings = config.get("settings", {})
             active_stream = config.get("active_stream", {})
@@ -204,9 +214,18 @@ def runner_loop():
             if player.active_process is None:
                 # Loop video support
                 was_streaming = (active_stream.get("status") == "streaming")
-                last_video = active_stream.get("current_video")
+                last_video = active_stream.get("current_video") or {}
                 if was_streaming and last_video and settings.get("loop_current_video", False) and not break_mode:
-                    current_queue.insert(0, {"url": last_video.get("url"), "title": last_video.get("title")})
+                    if last_video.get("is_shard") and last_video.get("original_url"):
+                        success, _ = add_sharded_to_queue(
+                            last_video["original_url"],
+                            last_video.get("base_title") or last_video.get("title"),
+                            shard_duration_minutes=last_video.get("shard_duration_minutes", 30),
+                        )
+                        if not success:
+                            player.add_log("Loop skipped: could not rebuild the video shard queue.")
+                    else:
+                        current_queue.insert(0, {"url": last_video.get("url"), "title": last_video.get("title")})
                     player.add_log(f"Loop Active: Re-queuing '{last_video.get('title')}'")
                 
                 # A: Break Mode Active
@@ -253,7 +272,14 @@ def runner_loop():
                         )
                         settings_mgr.update_active_stream({
                             "status": "streaming",
-                            "current_video": {"title": title, "url": url},
+                                "current_video": {
+                                    "title": title,
+                                    "url": url,
+                                    "is_shard": bool(next_item.get("is_shard")),
+                                    "original_url": next_item.get("original_url"),
+                                    "base_title": next_item.get("base_title"),
+                                    "shard_duration_minutes": next_item.get("shard_duration_minutes"),
+                                },
                             "start_time": time.time()
                         })
                     except Exception as e:
@@ -261,6 +287,7 @@ def runner_loop():
                         if "drive.google.com" in url:
                             time.sleep(5)
                 else:
+                    player.stop_rtmp_relay()
                     if active_schedule_id:
                         print(f"Schedule {active_schedule_id} completed.")
                         settings_mgr.update_schedule_status(active_schedule_id, "completed")

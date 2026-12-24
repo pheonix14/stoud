@@ -1,4 +1,10 @@
 let ffmpegInterval = null;
+
+function escapeHtml(value) {
+    return String(value ?? "").replace(/[&<>\"']/g, char => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+    }[char]));
+}
 let destinationsList = [];
 
 function showToast(message, type = "success") {
@@ -54,7 +60,8 @@ async function handleFileUpload(input, targetInputId) {
 
 async function loadConfig() {
     try {
-        const response = await fetch("/api/config");
+        const response = await fetch("/api/config", { cache: "no-store" });
+        if (!response.ok) throw new Error(`Configuration request failed (${response.status}).`);
         const config = await response.json();
         
         const s = config.settings || {};
@@ -86,7 +93,8 @@ async function loadConfig() {
         document.getElementById("git-repo").value = gh.repo || "";
         document.getElementById("git-branch").value = gh.branch || "main";
         document.getElementById("git-path").value = gh.path || "stoud-config.json";
-        document.getElementById("git-token").value = gh.token || "";
+        document.getElementById("git-token").value = "";
+        document.getElementById("git-token").placeholder = gh.token_configured ? "Saved on server" : "GitHub token";
         
         toggleGitFields();
         
@@ -117,13 +125,13 @@ function renderDestinations() {
         const tr = document.createElement("tr");
         tr.innerHTML = `
             <td>
-                <input type="text" class="form-control d-name" style="padding: 0.4rem 0.8rem; font-size: 0.85rem;" placeholder="e.g. YouTube" value="${d.name}">
+                <input type="text" class="form-control d-name" style="padding: 0.4rem 0.8rem; font-size: 0.85rem;" placeholder="e.g. YouTube" value="${escapeHtml(d.name)}">
             </td>
             <td>
-                <input type="text" class="form-control d-url" style="padding: 0.4rem 0.8rem; font-size: 0.85rem; font-family: var(--font-mono)" placeholder="rtmp://..." value="${d.rtmp_url}">
+                <input type="text" class="form-control d-url" style="padding: 0.4rem 0.8rem; font-size: 0.85rem; font-family: var(--font-mono)" placeholder="rtmp://..." value="${escapeHtml(d.rtmp_url)}">
             </td>
             <td>
-                <input type="password" class="form-control d-key" style="padding: 0.4rem 0.8rem; font-size: 0.85rem; font-family: var(--font-mono)" placeholder="Stream Key" value="${d.stream_key}">
+                <input type="password" class="form-control d-key" style="padding: 0.4rem 0.8rem; font-size: 0.85rem; font-family: var(--font-mono)" placeholder="${d.stream_key_configured ? "Saved on server" : "Stream key"}" value="">
             </td>
             <td style="text-align: center; vertical-align: middle;">
                 <div style="display: flex; gap: 0.75rem; align-items: center; justify-content: center;">
@@ -276,6 +284,9 @@ async function saveAllSettings() {
         }
     };
     
+    const saveButton = document.getElementById("save-settings-button");
+    saveButton.disabled = true;
+    saveButton.textContent = "Saving settings...";
     try {
         const response = await fetch("/api/settings", {
             method: "POST",
@@ -283,14 +294,39 @@ async function saveAllSettings() {
             body: JSON.stringify(payload)
         });
         const data = await response.json();
-        if (data.success) {
+        if (response.ok && data.success) {
             showToast("Settings updated successfully!");
             loadConfig();
         } else {
-            showToast("Failed to save settings.", "danger");
+            showToast(data.error || "Failed to save settings.", "danger");
         }
     } catch (err) {
         showToast("Error connecting to server.", "danger");
+    } finally {
+        saveButton.disabled = false;
+        saveButton.textContent = "Save Configuration Changes";
+    }
+}
+
+async function syncConfigNow() {
+    const button = document.getElementById("git-sync-button");
+    const status = document.getElementById("git-sync-status");
+    button.disabled = true;
+    button.textContent = "Syncing...";
+    status.textContent = "Checking GitHub configuration backup...";
+    try {
+        const response = await fetch("/api/config/sync", { method: "POST" });
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.error || "Sync failed.");
+        status.textContent = "Configuration synced from GitHub.";
+        showToast("Configuration synced.");
+        await loadConfig();
+    } catch (err) {
+        status.textContent = err.message || "GitHub sync failed.";
+        showToast(status.textContent, "danger");
+    } finally {
+        button.disabled = false;
+        button.textContent = "Sync now";
     }
 }
 

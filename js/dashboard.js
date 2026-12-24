@@ -1,18 +1,30 @@
 let isStreaming = false;
-let logLinesCount = 0;
+let logCursor = 0;
 let currentPlayingUrl = "";
 let currentLoopState = false;
 let savedDestinations = [];
 let inspectDebounceTimer = null;
+let inspectRequestController = null;
+let statusRequestPending = false;
+let statusPollTimer = null;
+let lastQueueSignature = null;
+let breakModeEnabled = false;
+let portraitModeEnabled = false;
+let inspectSequence = 0;
 
 function showToast(message, type = "success") {
     const container = document.getElementById("toast-container");
     const toast = document.createElement("div");
     toast.className = `toast ${type}`;
-    toast.innerHTML = `
-        <span>${message}</span>
-        <button class="toast-close" onclick="this.parentElement.remove()">&times;</button>
-    `;
+    const text = document.createElement("span");
+    text.textContent = message;
+    const close = document.createElement("button");
+    close.className = "toast-close";
+    close.type = "button";
+    close.setAttribute("aria-label", "Dismiss notification");
+    close.textContent = "×";
+    close.addEventListener("click", () => toast.remove());
+    toast.append(text, close);
     container.appendChild(toast);
     setTimeout(() => {
         toast.style.opacity = '0';
@@ -29,6 +41,12 @@ function getYouTubeId(url) {
 function getGDriveId(url) {
     const match = url.match(/\/file\/d\/([a-zA-Z0-9_-]+)/) || url.match(/id=([a-zA-Z0-9_-]+)/);
     return match ? match[1] : null;
+}
+
+function escapeHtml(value) {
+    return String(value ?? "").replace(/[&<>\"']/g, char => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;"
+    }[char]));
 }
 
 function updatePreviewPlayer(url, title) {
@@ -63,14 +81,14 @@ function updatePreviewPlayer(url, title) {
         `;
     } else if (url.endsWith(".mp4") || url.endsWith(".webm") || url.endsWith(".mkv") || url.includes("/uploads/")) {
         container.innerHTML = `
-            <video width="100%" height="100%" controls autoplay muted src="${url}" style="object-fit: contain;"></video>
+            <video width="100%" height="100%" controls autoplay muted src="${escapeHtml(url)}" style="object-fit: contain;"></video>
         `;
     } else {
         container.innerHTML = `
             <div style="color: var(--text-secondary); text-align: center; padding: 1rem;">
                 <div style="font-weight:600; margin-bottom: 0.5rem; color: #fff;">Direct Range Stream Broadcast</div>
-                <div class="video-url" style="max-width: 300px; margin: 0 auto; margin-bottom: 1rem;">${url}</div>
-                <div style="font-size:0.8rem; color: #34d399;">Active • Pure HTTP Range Stream (0MB Disk)</div>
+                <div class="video-url" style="max-width: 300px; margin: 0 auto; margin-bottom: 1rem;">${escapeHtml(url)}</div>
+                <div style="font-size:0.8rem; color: #34d399;">Direct range delivery is active.</div>
             </div>
         `;
     }
@@ -83,6 +101,8 @@ function setupUrlInspector() {
 
     input.addEventListener("input", () => {
         clearTimeout(inspectDebounceTimer);
+        if (inspectRequestController) inspectRequestController.abort();
+        const sequence = ++inspectSequence;
         const url = input.value.trim();
         const helper = document.getElementById("drive-shard-helper");
         const shardBtn = document.getElementById("btn-shard-queue");
@@ -99,13 +119,17 @@ function setupUrlInspector() {
                 : "Inspecting Google Drive video headers for optimal sharded plan...";
 
             inspectDebounceTimer = setTimeout(async () => {
+                const controller = new AbortController();
+                inspectRequestController = controller;
                 try {
                     const resp = await fetch("/api/media/inspect", {
                         method: "POST",
                         headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ url })
+                        body: JSON.stringify({ url }),
+                        signal: controller.signal
                     });
                     const res = await resp.json();
+                    if (sequence !== inspectSequence || input.value.trim() !== url) return;
                     if (res.success && res.info) {
                         const info = res.info;
                         const sizeStr = info.filesize_gb ? `${info.filesize_gb} GB` : (isYoutube ? (info.duration_formatted || "YouTube Stream") : "Large Drive File");
@@ -113,7 +137,7 @@ function setupUrlInspector() {
                         
                         let text = `Detected "${info.title}". `;
                         if (info.filesize_gb && info.filesize_gb >= 10) {
-                            text += `🔥 Massive ${info.filesize_gb} GB file detected! Sharding will stream 30-min segments to preserve Render's 512MB RAM & refresh tokens.`;
+                            text += `Large ${info.filesize_gb} GB file detected. The video will be sent in timed segments to refresh source links and limit memory use.`;
                         } else if (info.duration_formatted && info.duration_formatted !== "Unknown") {
                             text += `Duration: ${info.duration_formatted}. Recommended: ${info.recommended_shards} shard(s). Zero-disk direct stream active.`;
                         } else {
@@ -122,7 +146,7 @@ function setupUrlInspector() {
                         document.getElementById("drive-helper-text").innerText = text;
                     }
                 } catch (e) {
-                    console.error("Inspection error:", e);
+                    if (e.name !== "AbortError") console.error("Inspection error:", e);
                 }
             }, 600);
         } else {
@@ -133,8 +157,11 @@ function setupUrlInspector() {
 }
 
 async function fetchStatus() {
+    if (statusRequestPending) return;
+    statusRequestPending = true;
     try {
-        const response = await fetch("/api/status");
+        const response = await fetch(`/api/status?after_log_id=${logCursor}`, { cache: "no-store" });
+        if (!response.ok) throw new Error(`Status request failed (${response.status}).`);
         const data = await response.json();
         
         const pill = document.getElementById("active-status-pill");
@@ -144,7 +171,7 @@ async function fetchStatus() {
         const shardBadge = document.getElementById("shard-status-badge");
         const shardBanner = document.getElementById("metric-shard-banner");
         
-        breakBadge.style.display = data.break_mode ? "inline-block" : "none";
+        if (breakBadge) breakBadge.style.display = data.break_mode ? "inline-block" : "none";
         
         // Shard Active Badge
         const isSharded = data.is_sharded || (data.shard_info !== null && data.shard_info !== undefined);
@@ -218,37 +245,37 @@ async function fetchStatus() {
         
         renderQueue(data.queue || []);
         
-        // Update Terminal Logs
+        // Append only new log entries and keep the visible history bounded.
         const logBody = document.getElementById("log-body");
-        let logsToRender = data.logs || [];
-        if (logsToRender.length !== logLinesCount) {
-            logBody.innerHTML = "";
-            logsToRender.forEach(msg => {
-                const line = document.createElement("div");
-                line.className = "console-line";
-                if (msg.includes("[FFmpeg]")) {
-                    line.className += " ffmpeg";
-                } else if (msg.includes("Error") || msg.includes("failed") || msg.includes("ALERT")) {
-                    line.className += " error";
-                } else if (msg.includes("started") || msg.includes("success") || msg.includes("online")) {
-                    line.className += " success";
-                } else if (msg.includes("[Shard") || msg.includes("[Sharder]")) {
-                    line.style.color = "#93c5fd";
-                }
-                line.innerText = msg;
-                logBody.appendChild(line);
-            });
-            logLinesCount = logsToRender.length;
-            logBody.scrollTop = logBody.scrollHeight;
-        }
+        (data.log_entries || []).forEach(entry => {
+            if (entry.id <= logCursor) return;
+            const line = document.createElement("div");
+            const message = entry.message || "";
+            line.className = "console-line";
+            if (message.includes("[FFmpeg]")) line.classList.add("ffmpeg");
+            else if (/error|failed|alert/i.test(message)) line.classList.add("error");
+            else if (/started|success|online/i.test(message)) line.classList.add("success");
+            else if (message.includes("[Shard") || message.includes("[Sharder]")) line.style.color = "#93c5fd";
+            line.textContent = message;
+            logBody.appendChild(line);
+            logCursor = entry.id;
+        });
+        while (logBody.children.length > 300) logBody.firstElementChild.remove();
+        if ((data.log_entries || []).length) logBody.scrollTop = logBody.scrollHeight;
+        logCursor = Math.max(logCursor, data.last_log_id || 0);
     } catch (err) {
         console.error("Status fetch error:", err);
+    } finally {
+        statusRequestPending = false;
     }
 }
 
 function renderQueue(queue) {
     const list = document.getElementById("live-queue-list");
     if (!list) return;
+    const signature = JSON.stringify(queue);
+    if (signature === lastQueueSignature) return;
+    lastQueueSignature = signature;
     
     if (queue.length === 0) {
         list.innerHTML = `<span style="color: var(--text-secondary); font-size: 0.9rem;">Queue is empty. Stream will go idle after active item.</span>`;
@@ -277,10 +304,10 @@ function renderQueue(queue) {
         tr.innerHTML = `
             <div style="flex-grow: 1; overflow: hidden; margin-right: 1rem;">
                 <div style="font-weight: 500; font-size: 0.85rem; text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">
-                    ${index + 1}. ${item.title}
+                    ${index + 1}. ${escapeHtml(item.title)}
                 </div>
                 <div style="font-size: 0.7rem; color: var(--text-secondary); font-family: var(--font-mono); text-overflow: ellipsis; overflow: hidden; white-space: nowrap;">
-                    ${item.url}
+                    ${escapeHtml(item.url)}
                 </div>
             </div>
             <div style="display: flex; align-items: center; gap: 0.5rem; flex-shrink: 0;">
@@ -295,15 +322,16 @@ function renderQueue(queue) {
 async function initDashboard() {
     try {
         const response = await fetch("/api/config");
+        if (!response.ok) throw new Error(`Configuration request failed (${response.status}).`);
         const config = await response.json();
         const settings = config.settings || {};
         savedDestinations = settings.destinations || [];
         
         // 1. Populate Dest Ingest selector
         const destSelect = document.getElementById("destination-selector");
-        destSelect.innerHTML = `<option value="custom">-- Custom RTMP Ingest URL --</option>`;
+        destSelect.replaceChildren(new Option("-- Custom RTMP Ingest URL --", "custom"));
         savedDestinations.forEach(d => {
-            destSelect.innerHTML += `<option value="${d.id}">${d.name} (${d.enabled ? 'Enabled' : 'Disabled'})</option>`;
+            destSelect.add(new Option(`${d.name} (${d.enabled ? "Enabled" : "Disabled"})`, d.id));
         });
         
         const firstEnabled = savedDestinations.find(d => d.enabled);
@@ -321,12 +349,14 @@ async function initDashboard() {
             row.style.justifyContent = "space-between";
             row.style.alignItems = "center";
             row.style.fontSize = "0.85rem;";
-            row.innerHTML = `
-                <span style="font-weight:500;">${d.name}</span>
-                <span class="video-badge ${d.enabled ? 'success' : 'idle'}" style="font-size:0.65rem;">
-                    ${d.enabled ? 'ACTIVE' : 'DISABLED'}
-                </span>
-            `;
+            const name = document.createElement("span");
+            name.textContent = d.name;
+            name.style.fontWeight = "500";
+            const state = document.createElement("span");
+            state.className = `video-badge ${d.enabled ? "success" : "idle"}`;
+            state.style.fontSize = "0.65rem";
+            state.textContent = d.enabled ? "ACTIVE" : "DISABLED";
+            row.append(name, state);
             destListDiv.appendChild(row);
         });
 
@@ -334,13 +364,11 @@ async function initDashboard() {
         const introSel = document.getElementById("intro-selector");
         const outroSel = document.getElementById("outro-selector");
         const breakSel = document.getElementById("break-selector");
+        [introSel, outroSel, breakSel].forEach(select => select.replaceChildren(new Option("-- None --", "")));
         
         const library = config.saved_videos || [];
         library.forEach(v => {
-            const opt = `<option value="${v.url}">${v.title}</option>`;
-            introSel.innerHTML += opt;
-            outroSel.innerHTML += opt;
-            breakSel.innerHTML += opt;
+            [introSel, outroSel, breakSel].forEach(select => select.add(new Option(v.title, v.url)));
         });
 
         introSel.value = settings.intro_video_url || "";
@@ -351,7 +379,8 @@ async function initDashboard() {
         document.getElementById("dashboard-outro-enabled").checked = settings.outro_enabled === true;
         
         const breakBtn = document.getElementById("btn-dashboard-break");
-        if (settings.break_mode) {
+        breakModeEnabled = settings.break_mode === true;
+        if (breakModeEnabled) {
             breakBtn.innerText = "Break Mode: ON";
             breakBtn.className = "btn btn-primary";
         } else {
@@ -375,35 +404,30 @@ function applySavedDestination() {
         rtmpUrlInput.value = "";
     } else {
         customGroup.style.display = "none";
-        const dest = savedDestinations.find(d => d.id === selectedId);
-        if (dest) {
-            rtmpUrlInput.value = `${dest.rtmp_url.rstrip('/')}/${dest.stream_key}`;
-        }
+        rtmpUrlInput.value = "";
     }
 }
 
-String.prototype.rstrip = function(chars) {
-    let end = this.length - 1;
-    while (end >= 0 && (chars || " \t\r\n").indexOf(this[end]) !== -1) end--;
-    return this.substring(0, end + 1);
-};
-
 async function saveLauncherAddons() {
     try {
-        const confResp = await fetch("/api/config");
-        const config = await confResp.json();
-        config.settings.intro_video_url = document.getElementById("intro-selector").value;
-        config.settings.ending_video_url = document.getElementById("outro-selector").value;
-        config.settings.break_video_url = document.getElementById("break-selector").value;
-        config.settings.intro_enabled = document.getElementById("dashboard-intro-enabled").checked;
-        config.settings.outro_enabled = document.getElementById("dashboard-outro-enabled").checked;
-        await fetch("/api/settings", {
+        const response = await fetch("/api/settings", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(config.settings)
+            body: JSON.stringify({
+                intro_video_url: document.getElementById("intro-selector").value,
+                ending_video_url: document.getElementById("outro-selector").value,
+                break_video_url: document.getElementById("break-selector").value,
+                intro_enabled: document.getElementById("dashboard-intro-enabled").checked,
+                outro_enabled: document.getElementById("dashboard-outro-enabled").checked
+            })
         });
+        const result = await response.json();
+        if (!response.ok || !result.success) throw new Error(result.error || "Save failed.");
+        return true;
     } catch (e) {
         console.error("Launcher addon save error:", e);
+        showToast("Could not save launcher options.", "danger");
+        return false;
     }
 }
 
@@ -412,16 +436,15 @@ async function toggleDashboardOutro() { await saveLauncherAddons(); }
 
 async function toggleDashboardBreakMode() {
     try {
-        const confResp = await fetch("/api/config");
-        const config = await confResp.json();
-        const settings = config.settings || {};
-        const newVal = !settings.break_mode;
-        settings.break_mode = newVal;
-        await fetch("/api/settings", {
+        const newVal = !breakModeEnabled;
+        const response = await fetch("/api/settings", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(settings)
+            body: JSON.stringify({ break_mode: newVal })
         });
+        const result = await response.json();
+        if (!response.ok || !result.success) throw new Error(result.error || "Save failed.");
+        breakModeEnabled = newVal;
         const btn = document.getElementById("btn-dashboard-break");
         if (newVal) {
             btn.innerText = "Break Mode: ON";
@@ -437,8 +460,6 @@ async function toggleDashboardBreakMode() {
     }
 }
 
-let portraitModeEnabled = false;
-
 function togglePortraitMode() {
     portraitModeEnabled = !portraitModeEnabled;
     const btn = document.getElementById("btn-portrait-mode");
@@ -452,6 +473,7 @@ async function startStream() {
     const urlInput = document.getElementById("stream-url");
     const qualitySelect = document.getElementById("stream-quality");
     const rtmpInput = document.getElementById("custom-rtmp-url");
+    const destinationSelector = document.getElementById("destination-selector");
     const shardBox = document.getElementById("enable-sharding");
     const shardDurationSelect = document.getElementById("shard-duration-select");
     
@@ -466,12 +488,18 @@ async function startStream() {
         return;
     }
     
-    await saveLauncherAddons();
     showToast("Launching Range Shard streaming engine...");
+    const startButton = document.getElementById("btn-start-stream");
+    startButton.disabled = true;
+    startButton.textContent = "Starting stream...";
     
     try {
         const payload = { url, quality, shard, shard_minutes, portrait_mode: portraitModeEnabled };
-        if (rtmp_url) payload.rtmp_url = rtmp_url;
+        if (destinationSelector.value === "custom") {
+            if (rtmp_url) payload.rtmp_url = rtmp_url;
+        } else {
+            payload.destination_id = destinationSelector.value;
+        }
         
         const response = await fetch("/api/stream/start", {
             method: "POST",
@@ -479,9 +507,9 @@ async function startStream() {
             body: JSON.stringify(payload)
         });
         const data = await response.json();
-        if (data.success) {
+        if (response.ok && data.success) {
             if (data.sharded) {
-                showToast(`50GB Sharded Stream Started! Active Shard 1 of ${data.total_shards}`, "success");
+                showToast(`Video split into ${data.total_shards} segments. Broadcast is running continuously.`, "success");
             } else {
                 showToast("Live stream broadcast started!", "success");
             }
@@ -491,6 +519,9 @@ async function startStream() {
         }
     } catch (err) {
         showToast("Error starting broadcast.", "danger");
+    } finally {
+        startButton.disabled = false;
+        startButton.innerHTML = '<svg width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>Start Stream';
     }
 }
 
@@ -665,12 +696,23 @@ async function clearQueue() {
 
 function clearLogs() {
     document.getElementById("log-body").innerHTML = `<div class="console-line success">Terminal cleared locally.</div>`;
-    logLinesCount = 0;
 }
+
+function scheduleStatusPoll(delay = 0) {
+    clearTimeout(statusPollTimer);
+    if (document.hidden) return;
+    statusPollTimer = setTimeout(async () => {
+        await fetchStatus();
+        scheduleStatusPoll(4000);
+    }, delay);
+}
+
+document.addEventListener("visibilitychange", () => {
+    if (document.hidden) clearTimeout(statusPollTimer);
+    else scheduleStatusPoll();
+});
 
 // Initialization
 initDashboard();
 setupUrlInspector();
-fetchStatus();
-setInterval(fetchStatus, 2000);
-setInterval(initDashboard, 15000);
+scheduleStatusPoll();

@@ -16,7 +16,11 @@ import gc
 active_process = None
 rtmp_relay_process = None
 active_thread = None
+stream_launch_lock = threading.Lock()
 log_messages = []
+log_entries = []
+log_sequence = 0
+log_lock = threading.Lock()
 active_stream_info = {
     "status": "idle",
     "title": None,
@@ -197,11 +201,16 @@ def get_ffmpeg_executable():
 # LOGGING
 # ============================================================
 def add_log(message):
-    global log_messages
+    global log_messages, log_entries, log_sequence
     timestamp = time.strftime("[%Y-%m-%d %H:%M:%S]")
-    log_messages.append(f"{timestamp} {message}")
-    if len(log_messages) > 300:
-        log_messages.pop(0)
+    formatted = f"{timestamp} {message}"
+    with log_lock:
+        log_sequence += 1
+        log_messages.append(formatted)
+        log_entries.append({"id": log_sequence, "message": formatted})
+        if len(log_messages) > 300:
+            log_messages.pop(0)
+            log_entries.pop(0)
 
 # ============================================================
 # MEDIA HELPERS & GOOGLE DRIVE SHARD ENGINE
@@ -280,6 +289,31 @@ def query_gdrive_file_size(direct_url, user_agent=None):
                     return int(total_str)
     except Exception as e:
         add_log(f"Range size probe note: {e}")
+    return None
+
+
+def probe_remote_duration(direct_url, user_agent=None):
+    """Read remote container metadata with FFprobe without downloading the file."""
+    cmd = [
+        get_ffmpeg_executable().replace("ffmpeg", "ffprobe"),
+        "-v", "error",
+        "-rw_timeout", "15000000",
+        "-probesize", "10000000",
+        "-analyzeduration", "10000000",
+        "-show_entries", "format=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+    ]
+    if user_agent:
+        cmd.extend(["-user_agent", user_agent])
+    cmd.append(direct_url)
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
+        if result.returncode == 0:
+            duration = float(result.stdout.strip())
+            return duration if math.isfinite(duration) and duration > 0 else None
+        add_log(f"Remote duration probe note: {result.stderr.strip()[:240]}")
+    except Exception as exc:
+        add_log(f"Remote duration probe note: {exc}")
     return None
 
 def get_local_mp4_duration(filepath):
@@ -381,6 +415,11 @@ def inspect_media(url):
                         if size:
                             info_dict["filesize_bytes"] = size
                             info_dict["filesize_gb"] = round(size / (1024 ** 3), 2)
+                        if not info_dict["duration"]:
+                            info_dict["duration"] = probe_remote_duration(direct_url, ua)
+                            if info_dict["duration"]:
+                                secs = int(info_dict["duration"])
+                                info_dict["duration_formatted"] = time.strftime('%H:%M:%S', time.gmtime(secs))
         except Exception as e:
             add_log(f"Inspect error: {e}")
             if is_gdrive:
@@ -392,6 +431,11 @@ def inspect_media(url):
                     if size:
                         info_dict["filesize_bytes"] = size
                         info_dict["filesize_gb"] = round(size / (1024 ** 3), 2)
+                    if not info_dict["duration"]:
+                        info_dict["duration"] = probe_remote_duration(direct_url)
+                        if info_dict["duration"]:
+                            secs = int(info_dict["duration"])
+                            info_dict["duration_formatted"] = time.strftime('%H:%M:%S', time.gmtime(secs))
                         
     # Determine if large file
     size_gb = info_dict.get("filesize_gb") or 0
@@ -705,9 +749,9 @@ def build_ffmpeg_cmd(ffmpeg_exe, video_input, audio_input, destinations, quality
 # ============================================================
 # STREAM CONTROL
 # ============================================================
-def start_stream(video_url, destinations, quality="copy", budget_mode=True,
-                 start_offset=None, duration=None, shard_info=None,
-                 portrait_mode=False, keep_rtmp_alive=False):
+def _start_stream_impl(video_url, destinations, quality="copy", budget_mode=True,
+                       start_offset=None, duration=None, shard_info=None,
+                       portrait_mode=False, keep_rtmp_alive=False):
     """
     Launch streaming with sharding support and Render free tier safeguards.
     When keep_rtmp_alive=True (for sharded/queued streams), uses a single persistent
@@ -769,6 +813,8 @@ def start_stream(video_url, destinations, quality="copy", budget_mode=True,
         title = f"[Shard {shard_info.get('index')}/{shard_info.get('total')}] {title}"
         
     use_relay = bool(keep_rtmp_alive or shard_info)
+    if not use_relay and rtmp_relay_process is not None:
+        stop_rtmp_relay()
     cmd = build_ffmpeg_cmd(
         ffmpeg_exe, video_input, audio_input, enabled_dests,
         quality=quality, budget_mode=budget_mode, user_agent_str=user_agent_str,
@@ -870,6 +916,47 @@ def start_stream(video_url, destinations, quality="copy", budget_mode=True,
         
     return active_stream_info
 
+
+def start_stream(video_url, destinations, quality="copy", budget_mode=True,
+                 start_offset=None, duration=None, shard_info=None,
+                 portrait_mode=False, keep_rtmp_alive=False):
+    if not stream_launch_lock.acquire(blocking=False):
+        raise Exception("A stream is already starting. Please wait for the current request to finish.")
+    try:
+        return _start_stream_impl(
+            video_url,
+            destinations,
+            quality=quality,
+            budget_mode=budget_mode,
+            start_offset=start_offset,
+            duration=duration,
+            shard_info=shard_info,
+            portrait_mode=portrait_mode,
+            keep_rtmp_alive=keep_rtmp_alive,
+        )
+    finally:
+        stream_launch_lock.release()
+
+def stop_rtmp_relay():
+    global rtmp_relay_process
+    relay = rtmp_relay_process
+    rtmp_relay_process = None
+    if relay is None:
+        return False
+    add_log(f"Closing persistent RTMP relay (PID: {relay.pid}).")
+    try:
+        if relay.poll() is None:
+            relay.terminate()
+            try:
+                relay.wait(timeout=3)
+            except subprocess.TimeoutExpired:
+                relay.kill()
+                relay.wait(timeout=3)
+    except Exception as exc:
+        add_log(f"Error closing RTMP relay: {exc}")
+    return True
+
+
 def stop_stream():
     global active_process, rtmp_relay_process, active_stream_info
     if active_process is None and rtmp_relay_process is None:
@@ -915,10 +1002,17 @@ def stop_stream():
     add_log("Stream stopped successfully.")
     return True
 
-def get_live_status():
-    global active_stream_info, log_messages
+def get_live_status(after_log_id=None):
+    global active_stream_info, log_messages, log_entries, log_sequence
     status = dict(active_stream_info)
-    status["logs"] = log_messages
+    with log_lock:
+        if after_log_id is None:
+            entries = list(log_entries)
+        else:
+            entries = [entry for entry in log_entries if entry["id"] > after_log_id]
+        status["logs"] = [entry["message"] for entry in entries]
+        status["log_entries"] = entries
+        status["last_log_id"] = log_sequence
     status["ffmpeg"] = get_ffmpeg_status()
     status["system"] = {
         "ram_available_mb": get_available_memory_mb(),
