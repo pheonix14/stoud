@@ -135,6 +135,7 @@ def api_start_stream():
     settings = config.get("settings", {})
     budget_mode = settings.get("budget_mode", True)
     portrait_mode = bool(data.get("portrait_mode", settings.get("portrait_mode", False)))
+    download_first = bool(data.get("download_first", False))
     
     if shard_mins is None:
         shard_mins = settings.get("shard_duration_minutes", 30)
@@ -186,7 +187,7 @@ def api_start_stream():
             info = player.start_stream(
                 first_item["url"], enabled_dests, quality,
                 budget_mode=budget_mode, portrait_mode=portrait_mode,
-                keep_rtmp_alive=bool(items)
+                keep_rtmp_alive=bool(items), download_first=download_first
             )
             settings_mgr.update_active_stream({
                 "status": "streaming",
@@ -221,7 +222,7 @@ def api_start_stream():
         info = player.start_stream(
             first_item["url"], enabled_dests, quality,
             budget_mode=budget_mode, portrait_mode=portrait_mode,
-            keep_rtmp_alive=bool(final_queue)
+            keep_rtmp_alive=bool(final_queue), download_first=download_first
         )
         settings_mgr.update_active_stream({
             "status": "streaming",

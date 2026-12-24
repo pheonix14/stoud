@@ -1,8 +1,10 @@
 import os
+import io
 import re
 import sys
 import time
 import math
+import base64
 import subprocess
 import threading
 import urllib.request
@@ -266,6 +268,72 @@ def get_local_mp4_duration(filepath):
         pass
     return None
 
+def _decode_cookies_payload(raw_text):
+    text = (raw_text or "").strip()
+    if not text:
+        return ""
+    if "\\n" in text and "\n" not in text:
+        text = text.replace("\\n", "\n")
+    if "\t" in text or "Netscape HTTP Cookie File" in text:
+        return text
+    try:
+        decoded = base64.b64decode(text, validate=True).decode("utf-8", errors="strict")
+        if "\t" in decoded or "Netscape HTTP Cookie File" in decoded:
+            return decoded
+    except Exception:
+        pass
+    return text
+
+
+def resolve_youtube_cookies_text():
+    """Load optional user-supplied Netscape YouTube cookies from env or secret file."""
+    env_cookies = os.environ.get("YOUTUBE_COOKIES", "")
+    if env_cookies and env_cookies.strip():
+        return _decode_cookies_payload(env_cookies)
+
+    candidate_paths = [
+        os.environ.get("YTDLP_COOKIES_FILE", "").strip(),
+        os.environ.get("YOUTUBE_COOKIES_FILE", "").strip(),
+        "/etc/secrets/cookies.txt",
+        os.path.join(os.getcwd(), "youtube_cookies.txt"),
+    ]
+    for path in candidate_paths:
+        if path and os.path.isfile(path):
+            try:
+                with open(path, "r", encoding="utf-8") as f:
+                    content = f.read().strip()
+                if content:
+                    return content
+            except Exception:
+                pass
+    return ""
+
+
+def _apply_youtube_cookie_opt(ydl_opts, url):
+    if not url or ("youtube.com" not in url and "youtu.be" not in url):
+        return
+    cookies_text = resolve_youtube_cookies_text()
+    if cookies_text:
+        # Use StringIO so yt-dlp never fails trying to write back to read-only secret files.
+        ydl_opts["cookiefile"] = io.StringIO(cookies_text)
+
+
+def _format_ytdlp_error(err):
+    msg = str(err).strip()
+    lower = msg.lower()
+    if "sign in to confirm" in lower:
+        return "YouTube blocked this server IP. Add cookies.txt in Render (/etc/secrets/cookies.txt or YOUTUBE_COOKIES) or use a direct video link."
+    if "http error 429" in lower or "too many requests" in lower:
+        return "Too many requests (429). Wait a few minutes and try again."
+    if "video unavailable" in lower or "private video" in lower:
+        return "Video is private or unavailable."
+    if "timed out" in lower or "timeout" in lower:
+        return "Connection timed out. Check the link and try again."
+    # Keep unknown errors short for the terminal log
+    first_line = msg.splitlines()[0] if msg else "Unknown error"
+    return first_line[:180]
+
+
 def inspect_media(url):
     """Inspect a source without splitting video or probing Drive repeatedly."""
     import yt_dlp
@@ -289,6 +357,7 @@ def inspect_media(url):
     else:
         opts = {"quiet": True, "no_warnings": True, "noplaylist": True,
                 "js_runtimes": {"node": {}}}
+        _apply_youtube_cookie_opt(opts, url)
         with yt_dlp.YoutubeDL(opts) as ydl:
             data = ydl.extract_info(url, download=False) or {}
         info["title"] = data.get("title") or info["title"]
@@ -324,6 +393,7 @@ def extract_playlist_items(url):
     import yt_dlp
     add_log(f"Extracting playlist items for: {url}")
     ydl_opts = {'extract_flat': True, 'quiet': True, 'no_warnings': True, 'js_runtimes': {'node': {}}}
+    _apply_youtube_cookie_opt(ydl_opts, url)
     items = []
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         try:
@@ -346,8 +416,9 @@ def extract_playlist_items(url):
                     "type": "youtube"
                 })
         except Exception as e:
-            add_log(f"Playlist extraction failed: {str(e)}")
-            raise Exception(f"Failed to extract playlist: {str(e)}")
+            formatted = _format_ytdlp_error(e)
+            add_log(f"Playlist extraction failed: {formatted}")
+            raise Exception(f"Failed to extract playlist: {formatted}")
     return items
 
 def resolve_youtube_url(url):
@@ -360,12 +431,14 @@ def resolve_youtube_url(url):
         'noplaylist': True,
         'js_runtimes': {'node': {}},
     }
+    _apply_youtube_cookie_opt(ydl_opts, url)
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         try:
             info = ydl.extract_info(url, download=False)
         except Exception as e:
-            add_log(f"yt-dlp extraction failed: {str(e)}")
-            raise Exception(f"yt-dlp extraction failed: {str(e)}")
+            formatted = _format_ytdlp_error(e)
+            add_log(f"yt-dlp extraction failed: {formatted}")
+            raise Exception(f"yt-dlp extraction failed: {formatted}")
             
         title = info.get('title', 'YouTube Video')
         requested_formats = info.get('requested_formats')
@@ -377,6 +450,45 @@ def resolve_youtube_url(url):
         else:
             codec = (info.get('vcodec') or '').lower()
             return info.get('url'), None, title, codec.startswith(('avc1', 'h264'))
+
+
+def download_youtube_to_temp(url):
+    """Download a YouTube video to TEMP_CACHE_DIR before streaming to RTMP."""
+    import yt_dlp
+    free_mb = get_available_disk_mb()
+    if free_mb < 150:
+        raise Exception(f"Insufficient disk space to download YouTube video ({free_mb}MB free, need at least 150MB).")
+
+    add_log(f"Downloading YouTube video to temp cache before streaming: {url}")
+    os.makedirs(TEMP_CACHE_DIR, exist_ok=True)
+    outtmpl = os.path.join(TEMP_CACHE_DIR, "yt_%(id)s_%(epoch)s.%(ext)s")
+    ydl_opts = {
+        'format': 'best[vcodec^=avc1][ext=mp4]/best[ext=mp4]/best',
+        'outtmpl': outtmpl,
+        'quiet': True,
+        'no_warnings': True,
+        'noplaylist': True,
+        'js_runtimes': {'node': {}},
+    }
+    _apply_youtube_cookie_opt(ydl_opts, url)
+    with yt_dlp.YoutubeDL(ydl_opts) as ydl:
+        try:
+            info = ydl.extract_info(url, download=True)
+        except Exception as e:
+            formatted = _format_ytdlp_error(e)
+            add_log(f"yt-dlp download failed: {formatted}")
+            raise Exception(f"yt-dlp download failed: {formatted}")
+
+        filepath = ydl.prepare_filename(info)
+        if not os.path.isfile(filepath):
+            requested = info.get("requested_downloads") or []
+            if requested and requested[0].get("filepath") and os.path.isfile(requested[0]["filepath"]):
+                filepath = requested[0]["filepath"]
+        title = info.get('title', 'YouTube Video')
+        codec = (info.get('vcodec') or '').lower()
+        copy_compatible = not codec or codec.startswith(('avc1', 'h264'))
+        add_log(f"Downloaded YouTube video to '{filepath}' ({title}).")
+        return filepath, title, copy_compatible
 
 # ============================================================
 # FFMPEG STATS PARSER
@@ -609,7 +721,7 @@ def build_ffmpeg_cmd(ffmpeg_exe, video_input, audio_input, destinations, quality
 # ============================================================
 def _start_stream_impl(video_url, destinations, quality="copy", budget_mode=True,
                        start_offset=None, duration=None, shard_info=None,
-                       portrait_mode=False, keep_rtmp_alive=False):
+                       portrait_mode=False, keep_rtmp_alive=False, download_first=False):
     """
     Launch streaming with sharding support and Render free tier safeguards.
     When keep_rtmp_alive=True (for sharded/queued streams), uses a single persistent
@@ -648,7 +760,11 @@ def _start_stream_impl(video_url, destinations, quality="copy", budget_mode=True
     
     try:
         if is_youtube:
-            video_input, audio_input, title, copy_compatible = resolve_youtube_url(video_url)
+            if download_first:
+                video_input, title, copy_compatible = download_youtube_to_temp(video_url)
+                audio_input = None
+            else:
+                video_input, audio_input, title, copy_compatible = resolve_youtube_url(video_url)
             if quality == "copy" and not copy_compatible:
                 quality = "transcode"
                 add_log("YouTube source requires H.264 conversion for RTMP output.")
@@ -782,7 +898,7 @@ def _start_stream_impl(video_url, destinations, quality="copy", budget_mode=True
 
 def start_stream(video_url, destinations, quality="copy", budget_mode=True,
                  start_offset=None, duration=None, shard_info=None,
-                 portrait_mode=False, keep_rtmp_alive=False):
+                 portrait_mode=False, keep_rtmp_alive=False, download_first=False):
     if not stream_launch_lock.acquire(blocking=False):
         raise Exception("A stream is already starting. Please wait for the current request to finish.")
     try:
@@ -796,6 +912,7 @@ def start_stream(video_url, destinations, quality="copy", budget_mode=True,
             shard_info=shard_info,
             portrait_mode=portrait_mode,
             keep_rtmp_alive=keep_rtmp_alive,
+            download_first=download_first,
         )
     finally:
         stream_launch_lock.release()
