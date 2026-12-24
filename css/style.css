@@ -805,26 +805,34 @@ body {
     .destinations-table,
     .destinations-table tbody,
     .destinations-table tr,
-    .destinations-table td {
+    .destinations-table td,
+    .responsive-table,
+    .responsive-table tbody,
+    .responsive-table tr,
+    .responsive-table td {
         display: block;
         width: 100%;
         white-space: normal;
         overflow: visible;
     }
-    .destinations-table thead { display: none; }
-    .destinations-table tr {
+    .destinations-table thead,
+    .responsive-table thead { display: none; }
+    .destinations-table tr,
+    .responsive-table tr {
         padding: 0.85rem;
         margin-bottom: 0.75rem;
         background: rgba(255, 255, 255, 0.025);
         border: 1px solid var(--glass-border);
         border-radius: 10px;
     }
-    .destinations-table td {
+    .destinations-table td,
+    .responsive-table td {
         padding: 0.35rem 0;
         border-bottom: none;
         text-align: left !important;
     }
-    .destinations-table td::before {
+    .destinations-table td::before,
+    .responsive-table td::before {
         content: attr(data-label);
         display: block;
         font-size: 0.7rem;
@@ -834,7 +842,8 @@ body {
         color: var(--text-secondary);
         margin-bottom: 0.25rem;
     }
-    .destinations-table td .form-control { width: 100%; }
+    .destinations-table td .form-control,
+    .responsive-table td .form-control { width: 100%; }
     .toast-container { left: 0.75rem; right: 0.75rem; bottom: max(0.75rem, env(safe-area-inset-bottom)); }
     .toast { width: 100%; min-width: 0; max-width: none; }
     .modal-content {

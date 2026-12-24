@@ -723,6 +723,22 @@ class SettingsManager:
             schedule["status"] = status
         return self.save()
 
+    def update_schedule(self, schedule_id, updates):
+        if not isinstance(updates, dict):
+            return None
+        with self.lock:
+            schedule = next(
+                (item for item in self.config.setdefault("schedules", []) if item.get("id") == schedule_id),
+                None,
+            )
+            if schedule is None:
+                return None
+            for field in ("name", "url", "time", "repeat", "status"):
+                if field in updates and updates[field] is not None:
+                    schedule[field] = updates[field]
+            saved_copy = copy.deepcopy(schedule)
+        return saved_copy if self.save() else False
+
     def get_playlists(self):
         with self.lock:
             return copy.deepcopy(self.config.get("playlists", []))

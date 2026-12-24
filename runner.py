@@ -35,16 +35,46 @@ def build_keepalive_url(configured_url, render_url, port="5000"):
     return base
 
 def get_current_time():
-    return datetime.datetime.now()
+    return datetime.datetime.now(datetime.timezone.utc)
+
 
 def parse_schedule_time(time_str):
-    try:
-        if "T" in time_str:
-            return datetime.datetime.strptime(time_str, "%Y-%m-%dT%H:%M")
-        return datetime.datetime.strptime(time_str, "%Y-%m-%d %H:%M")
-    except Exception as e:
-        print(f"Error parsing schedule time '{time_str}': {e}")
+    if not time_str:
         return None
+    raw = str(time_str).strip()
+    try:
+        iso_candidate = raw[:-1] + "+00:00" if raw.endswith("Z") else raw
+        parsed = datetime.datetime.fromisoformat(iso_candidate)
+        if parsed.tzinfo is None:
+            return parsed.replace(tzinfo=datetime.timezone.utc)
+        return parsed.astimezone(datetime.timezone.utc)
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%dT%H:%M", "%Y-%m-%d %H:%M"):
+        try:
+            return datetime.datetime.strptime(raw, fmt).replace(tzinfo=datetime.timezone.utc)
+        except ValueError:
+            continue
+    print(f"Error parsing schedule time '{time_str}'")
+    return None
+
+
+def next_schedule_run(schedule):
+    repeat = (schedule.get("repeat") or "once").lower()
+    if repeat not in ("daily", "weekly"):
+        return None
+    current = parse_schedule_time(schedule.get("time"))
+    if current is None:
+        current = get_current_time()
+    delta = datetime.timedelta(days=1 if repeat == "daily" else 7)
+    now_utc = get_current_time()
+    next_dt = current + delta
+    while next_dt <= now_utc:
+        next_dt += delta
+    return {
+        "time": next_dt.astimezone(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "status": "scheduled",
+    }
 
 def persist_runtime_state(active_stream=None):
     """Persist queue and stream transitions to Supabase tables without breaking playback."""
@@ -279,8 +309,14 @@ def runner_loop():
                 else:
                     player.stop_rtmp_relay()
                     if active_schedule_id:
-                        print(f"Schedule {active_schedule_id} completed.")
-                        settings_mgr.update_schedule_status(active_schedule_id, "completed")
+                        finished = next((s for s in schedules if s.get("id") == active_schedule_id), None)
+                        next_run = next_schedule_run(finished) if finished else None
+                        if next_run:
+                            print(f"Schedule {active_schedule_id} rescheduled to {next_run['time']}.")
+                            settings_mgr.update_schedule(active_schedule_id, next_run)
+                        else:
+                            print(f"Schedule {active_schedule_id} completed.")
+                            settings_mgr.update_schedule_status(active_schedule_id, "completed")
                         active_schedule_id = None
                         
                     if active_stream.get("status") != "idle":

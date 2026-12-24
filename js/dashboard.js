@@ -569,13 +569,15 @@ function renderHomeSchedules(schedules) {
     tbody.innerHTML = "";
     schedules.slice(0, 5).forEach(s => {
         const row = document.createElement("tr");
-        const dt = new Date(s.time.replace("T", " "));
-        const timeStr = dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' ' + dt.toLocaleDateString([], { month: 'short', day: 'numeric' });
+        const dt = new Date(s.time);
+        const timeStr = isNaN(dt.getTime())
+            ? String(s.time || "")
+            : dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ' ' + dt.toLocaleDateString([], { month: 'short', day: 'numeric' });
         row.innerHTML = `
-            <td><strong>${s.name}</strong></td>
-            <td><span style="font-family: var(--font-mono); font-size: 0.8rem;">${timeStr}</span></td>
+            <td><strong>${escapeHtml(s.name)}</strong></td>
+            <td><span style="font-family: var(--font-mono); font-size: 0.8rem;">${escapeHtml(timeStr)}</span></td>
             <td style="text-align: right;">
-                <button class="btn btn-primary btn-sm" onclick="runScheduleNow('${s.id}')">Stream Now</button>
+                <button class="btn btn-primary btn-sm" onclick="runScheduleNow('${escapeHtml(s.id)}')">Stream Now</button>
             </td>
         `;
         tbody.appendChild(row);

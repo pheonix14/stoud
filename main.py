@@ -359,58 +359,114 @@ def api_update_settings():
     return jsonify({"success": True})
 
 # 7. Schedule Endpoints
+_VALID_REPEATS = {"once", "daily", "weekly"}
+_VALID_SCHED_STATUSES = {"scheduled", "running", "completed", "failed"}
+
+
 @app.route('/api/schedules', methods=['GET'])
 def get_schedules():
     return jsonify(settings_mgr.get_schedules())
 
+
 @app.route('/api/schedules', methods=['POST'])
 def add_schedule():
     data = request.json or {}
-    name = data.get("name")
-    url = data.get("url")
-    time_str = data.get("time")
-    
+    name = (data.get("name") or "").strip()
+    url = (data.get("url") or "").strip()
+    time_str = (data.get("time") or "").strip()
+    repeat = (data.get("repeat") or "once").strip().lower()
+
     if not name or not url or not time_str:
         return jsonify({"success": False, "error": "Name, URL, and Time are required"}), 400
-        
+    if repeat not in _VALID_REPEATS:
+        return jsonify({"success": False, "error": "Repeat must be once, daily, or weekly."}), 400
+
     new_schedule = {
         "id": str(uuid.uuid4()),
         "name": name,
         "url": url,
         "time": time_str,
-        "status": "scheduled"
+        "repeat": repeat,
+        "status": "scheduled",
     }
     success = settings_mgr.add_schedule(new_schedule)
-    return jsonify({"success": success, "schedule": new_schedule})
+    if not success:
+        err = settings_mgr.supabase_last_error or "Failed to save schedule."
+        return jsonify({"success": False, "error": err}), 500
+    return jsonify({"success": True, "schedule": new_schedule})
+
+
+@app.route('/api/schedules/<schedule_id>', methods=['PUT'])
+def update_schedule(schedule_id):
+    data = request.json or {}
+    updates = {}
+    for field in ("name", "url", "time"):
+        if field in data:
+            val = (data.get(field) or "").strip()
+            if not val:
+                return jsonify({"success": False, "error": f"{field.title()} cannot be empty."}), 400
+            updates[field] = val
+    if "repeat" in data:
+        repeat = (data.get("repeat") or "").strip().lower()
+        if repeat not in _VALID_REPEATS:
+            return jsonify({"success": False, "error": "Repeat must be once, daily, or weekly."}), 400
+        updates["repeat"] = repeat
+    if "status" in data:
+        status = (data.get("status") or "").strip().lower()
+        if status not in _VALID_SCHED_STATUSES:
+            return jsonify({"success": False, "error": "Invalid schedule status."}), 400
+        updates["status"] = status
+    result = settings_mgr.update_schedule(schedule_id, updates)
+    if result is None:
+        return jsonify({"success": False, "error": "Schedule not found."}), 404
+    if result is False:
+        err = settings_mgr.supabase_last_error or "Failed to update schedule."
+        return jsonify({"success": False, "error": err}), 500
+    return jsonify({"success": True, "schedule": result})
+
 
 @app.route('/api/schedules/<schedule_id>', methods=['DELETE'])
 def delete_schedule(schedule_id):
     success = settings_mgr.delete_schedule(schedule_id)
-    return jsonify({"success": success})
+    if not success:
+        err = settings_mgr.supabase_last_error or "Schedule not found or failed to delete."
+        return jsonify({"success": False, "error": err}), 404 if not settings_mgr.supabase_last_error else 500
+    return jsonify({"success": True})
+
 
 @app.route('/api/schedules/<schedule_id>/run', methods=['POST'])
 def run_schedule_now(schedule_id):
     config = settings_mgr.get_config(include_secrets=True)
     schedules = config.get("schedules", [])
     schedule = next((s for s in schedules if s.get("id") == schedule_id), None)
-    
+
     if not schedule:
         return jsonify({"success": False, "error": "Schedule not found."}), 404
-        
+
     if player.active_process is not None:
         return jsonify({"success": False, "error": "Cannot stream now: another stream is active."}), 400
-        
+
+    target_url = schedule.get("url") or ""
+    items_to_queue = []
+    if target_url.startswith("playlist:"):
+        playlist_id = target_url.split(":", 1)[1]
+        playlist = next((p for p in config.get("playlists", []) if p.get("id") == playlist_id), None)
+        if not playlist or not playlist.get("items"):
+            return jsonify({"success": False, "error": "Scheduled playlist is missing or empty."}), 400
+        items_to_queue.extend(dict(item) for item in playlist.get("items", []))
+    else:
+        items_to_queue.append({
+            "url": target_url,
+            "title": schedule.get("name"),
+            "type": "gdrive" if "drive.google.com" in target_url else "direct",
+            "is_shard": False,
+        })
+
     runner.active_schedule_id = schedule_id
     settings_mgr.update_schedule_status(schedule_id, "running")
-    target_url = schedule.get("url")
-    
-    settings = config.get("settings", {})
-    if settings.get("auto_shard_drive", True) and "drive.google.com" in target_url:
-        runner.current_queue = []
-        runner.add_sharded_to_queue(target_url, schedule.get("name"), shard_duration_minutes=settings.get("shard_duration_minutes", 30))
-    else:
-        runner.current_queue = [{"url": target_url, "title": schedule.get("name")}]
-        
+    runner.current_queue = items_to_queue
+    runner.persist_runtime_state()
+
     player.add_log(f"Manual override: Initiated schedule '{schedule.get('name')}' immediately.")
     return jsonify({"success": True})
 

@@ -7,18 +7,20 @@ A self-hosted web dashboard for managing 24/7 live streams to **YouTube Live**, 
 ## Quick Setup Guide (Render + Supabase)
 
 ### 1. Create the Supabase Tables (`stoud_*` only)
-Run [`supabase_schema.sql`](supabase_schema.sql) once in your Supabase **SQL Editor**. Stoud uses **only** these three isolated tables (with RLS enabled and zero public policies):
-- **`public.stoud_live`** — streaming destinations/keys (YouTube Live, Twitch, custom RTMP), saved video/live links, and live stream metadata.
-- **`public.stoud_config`** — general settings, schedules, playlists, and queue.
+Run [`supabase_schema.sql`](supabase_schema.sql) once in your Supabase **SQL Editor**. Stoud uses **only** these three isolated tables (with RLS enabled and zero public policies) and automatically persists & resumes streams, queues, schedules, playlists, destinations, and OAuth across crashes and redeploys:
+- **`public.stoud_live`** — streaming destinations/keys (YouTube Live, Twitch, custom RTMP), saved video/live links, and `active_stream` (auto-resumed on restart unless manually stopped).
+- **`public.stoud_config`** — general settings, UTC-aware one-time/daily/weekly `schedules`, `playlists`, `queue`, and `active_stream`.
 - **`public.stoud_gcloud`** — optional Google OAuth 2.0 credentials (`client_id`, `client_secret`, `redirect_uri`, `refresh_token`, `email`).
 
 ### 2. Deploy on Render (No `.env` File Needed)
-1. Fork or connect `pheonix14/stoud` on [Render](https://dashboard.render.com).
+1. Fork or connect `pheonix14/stoud` on [Render Dashboard](https://dashboard.render.com).
 2. Create a **Blueprint** (`render.yaml`) or **Docker Web Service** pointing to `main`.
-3. In Render -> **Environment**, add your Supabase credentials (**never commit keys to Git**):
+3. In **Render -> Environment**, add your Supabase credentials (**required for persistence across deploys — never commit keys to Git**):
    - `SUPABASE_URL` = `https://<your-project-ref>.supabase.co`
    - `SUPABASE_KEY` = `<your-sb_secret-or-service-role-key>`
    - (`SUPABASE_ENABLED=true` is already set by `Dockerfile` and auto-enables when both vars are set.)
+4. Open `/settings` — confirm the amber warning banner is gone and `Configuration storage` shows **Supabase synced**.
+5. Optional extra uptime: add a free external monitor (UptimeRobot or cron-job.org) hitting `https://<your-render-url>/api/health` every 5–10 minutes (Stoud also self-pings its own `/api/health` every 5 minutes while awake).
 
 ---
 
@@ -53,17 +55,17 @@ Use this if Google Drive share links show sign-in prompts or HTML pages. Stoud r
    ```
    *(RLS stays enabled with no public policies, so only Stoud's backend `SUPABASE_KEY` can access it.)*
 
-### Step 2: Create Google OAuth Credentials
-1. **Create a project:** https://console.cloud.google.com/projectcreate
-2. **Enable Google Drive API:** https://console.cloud.google.com/apis/library/drive.googleapis.com -> click **Enable**.
-3. **Configure OAuth Consent Screen:** https://console.cloud.google.com/apis/credentials/consent -> choose **External**, fill in App name (`Stoud`) and email, save, and add **your Gmail address** under Test users.
-4. **Create OAuth Client ID:** https://console.cloud.google.com/apis/credentials -> **+ Create Credentials** -> **OAuth client ID** -> **Web application**.
-5. Under **Authorized redirect URIs**, add:
-   ```
-   https://<your-render-url>/api/auth/google/callback
-   ```
-   (The exact URL is also displayed in Stoud under **Settings -> Google OAuth**.)
-6. Copy the **Client ID** and **Client Secret**.
+### Step 2: Create Google OAuth Credentials (Direct Links)
+| Step | Direct Link | What to Do |
+|---|---|---|
+| 1. Create / pick a project | [Create Project](https://console.cloud.google.com/projectcreate) | Name it `Stoud` and click **Create**. |
+| 2. Enable Google Drive API | [Drive API Library](https://console.cloud.google.com/apis/library/drive.googleapis.com) | Select your project and click **Enable**. |
+| 3. Set Audience & Test User | [OAuth Audience](https://console.cloud.google.com/auth/audience) | Choose **External**, finish Branding if asked, then under **Test users** add your own Gmail address (prevents `Error 403: access_denied`). |
+| 4. Create OAuth Client ID | [OAuth Clients](https://console.cloud.google.com/auth/clients) | Click **Create Client** -> **Web application** -> add **Authorized redirect URI**: `https://<your-render-url>/api/auth/google/callback` (exact URL is also shown inside Stoud **Settings -> Google OAuth**). |
+| 5. Branding / Consent Screen (if prompted) | [OAuth Overview](https://console.cloud.google.com/auth/overview) | App name `Stoud`, your email for support & developer contact. |
+| 6. Copy Client ID & Secret | [OAuth Clients](https://console.cloud.google.com/auth/clients) | Copy both values immediately (Google only shows the secret once on creation). |
+
+*(Legacy direct link if your console shows the classic screen: [APIs & Services -> Credentials](https://console.cloud.google.com/apis/credentials).)*
 
 ### Step 3: Save Credentials in `stoud_gcloud` & Connect
 1. Open `https://<your-render-url>/settings`.
