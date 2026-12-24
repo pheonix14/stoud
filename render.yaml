@@ -13,6 +13,12 @@ services:
         sync: false
       - key: SUPABASE_ENABLED
         value: "true"
+      - key: GOOGLE_CLIENT_ID
+        sync: false
+      - key: GOOGLE_CLIENT_SECRET
+        sync: false
+      - key: GOOGLE_REDIRECT_URI
+        sync: false
       - key: PORT
         value: 10000
       - key: STOUD_RAM_LIMIT_MB

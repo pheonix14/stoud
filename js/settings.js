@@ -377,6 +377,74 @@ async function syncConfigNow() {
     }
 }
 
+async function loadGoogleOAuthStatus() {
+    const statusEl = document.getElementById("google-oauth-status");
+    const redirectEl = document.getElementById("google-oauth-redirect-uri");
+    const connectBtn = document.getElementById("google-oauth-connect-btn");
+    const disconnectBtn = document.getElementById("google-oauth-disconnect-btn");
+    if (!statusEl) return;
+    try {
+        const response = await fetch("/api/auth/google/status", { cache: "no-store" });
+        const data = await response.json();
+        if (redirectEl) redirectEl.textContent = data.redirect_uri || "";
+        if (!data.configured) {
+            statusEl.textContent = "Optional — not configured. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Render to enable.";
+            if (connectBtn) connectBtn.style.display = "none";
+            if (disconnectBtn) disconnectBtn.style.display = "none";
+        } else if (data.connected) {
+            statusEl.textContent = data.email
+                ? `Connected to Google Drive as ${data.email}.`
+                : "Connected to Google Drive.";
+            statusEl.style.color = "#34d399";
+            if (connectBtn) {
+                connectBtn.textContent = "Reconnect Google Drive";
+                connectBtn.style.display = "inline-flex";
+            }
+            if (disconnectBtn) disconnectBtn.style.display = "inline-flex";
+        } else {
+            statusEl.textContent = "Ready to connect (optional). Click Connect Google Drive to sign in.";
+            statusEl.style.color = "var(--text-secondary)";
+            if (connectBtn) {
+                connectBtn.textContent = "Connect Google Drive";
+                connectBtn.style.display = "inline-flex";
+            }
+            if (disconnectBtn) disconnectBtn.style.display = "none";
+        }
+    } catch (err) {
+        statusEl.textContent = "Could not check Google OAuth status.";
+    }
+}
+
+async function disconnectGoogleOAuth() {
+    try {
+        const response = await fetch("/api/auth/google/disconnect", { method: "POST" });
+        const data = await response.json();
+        if (response.ok && data.success) {
+            showToast("Google Drive disconnected.");
+            loadGoogleOAuthStatus();
+        } else {
+            showToast("Failed to disconnect Google Drive.", "danger");
+        }
+    } catch (err) {
+        showToast("Error disconnecting Google Drive.", "danger");
+    }
+}
+
+// Show toast after OAuth callback redirect
+(function handleOAuthRedirectParam() {
+    const params = new URLSearchParams(window.location.search);
+    const status = params.get("google_oauth");
+    if (status === "connected") {
+        showToast("Google Drive connected!");
+        window.history.replaceState({}, "", window.location.pathname);
+    } else if (status === "error") {
+        const reason = params.get("reason") || "unknown";
+        showToast(`Google OAuth failed: ${reason}`, "danger");
+        window.history.replaceState({}, "", window.location.pathname);
+    }
+})();
+
 // Initialise
 loadConfig();
+loadGoogleOAuthStatus();
 checkFFmpegStatus();

@@ -75,6 +75,10 @@ class SettingsManager:
                     "token": "",
                     "path": "stoud-config.json",
                 },
+                "google_oauth": {
+                    "refresh_token": "",
+                    "email": "",
+                },
                 "auto_ping_url": render_url,
                 "break_video_url": "",
                 "break_image_url": "",
@@ -157,6 +161,9 @@ class SettingsManager:
         github = snapshot.get("settings", {}).get("github_backup", {})
         github["token_configured"] = bool(github.get("token"))
         github["token"] = ""
+        oauth = snapshot.get("settings", {}).get("google_oauth", {})
+        oauth["connected"] = bool(oauth.get("refresh_token"))
+        oauth["refresh_token"] = ""
         for destination in snapshot.get("settings", {}).get("destinations", []):
             destination["stream_key_configured"] = bool(destination.get("stream_key"))
             destination["stream_key"] = ""
@@ -330,6 +337,8 @@ class SettingsManager:
             config_snapshot["active_stream"] = self._idle_stream()
             backup_settings = config_snapshot.setdefault("settings", {}).setdefault("github_backup", {})
             backup_settings["token"] = ""
+            backup_oauth = config_snapshot.setdefault("settings", {}).setdefault("google_oauth", {})
+            backup_oauth["refresh_token"] = ""
             for destination in config_snapshot.get("settings", {}).get("destinations", []):
                 destination["stream_key"] = ""
             encoded_path = urllib.parse.quote(path, safe="/")
@@ -389,6 +398,11 @@ class SettingsManager:
             current_backup = current_settings.get("github_backup", {})
             if isinstance(incoming_backup, dict) and not incoming_backup.get("token"):
                 incoming_backup["token"] = current_backup.get("token", "")
+            incoming_oauth = incoming.get("google_oauth")
+            current_oauth = current_settings.get("google_oauth", {})
+            if isinstance(incoming_oauth, dict) and not incoming_oauth.get("refresh_token"):
+                incoming_oauth["refresh_token"] = current_oauth.get("refresh_token", "")
+                incoming_oauth["email"] = incoming_oauth.get("email") or current_oauth.get("email", "")
             incoming_destinations = incoming.get("destinations")
             if isinstance(incoming_destinations, list):
                 previous_destinations = {
@@ -402,6 +416,27 @@ class SettingsManager:
                     if not destination.get("stream_key"):
                         destination["stream_key"] = previous.get("stream_key", "")
             current_settings.update(incoming)
+        return self.save()
+
+    def get_google_oauth_refresh_token(self):
+        with self.lock:
+            return (self.config.get("settings", {}).get("google_oauth", {}).get("refresh_token") or "").strip()
+
+    def set_google_oauth(self, refresh_token, email=""):
+        with self.lock:
+            oauth = self.config.setdefault("settings", {}).setdefault("google_oauth", {})
+            if refresh_token:
+                oauth["refresh_token"] = refresh_token.strip()
+            if email is not None:
+                oauth["email"] = email.strip()
+        return self.save()
+
+    def clear_google_oauth(self):
+        with self.lock:
+            self.config.setdefault("settings", {})["google_oauth"] = {
+                "refresh_token": "",
+                "email": "",
+            }
         return self.save()
 
     def get_settings(self):

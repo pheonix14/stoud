@@ -218,6 +218,23 @@
         </div>
 
         <div class="card">
+            <div class="card-title">Google OAuth (Google Drive — Optional)</div>
+            <p style="color: var(--text-secondary); font-size: 0.9rem; margin-bottom: 1rem;">
+                Optional sign-in for streaming your own Google Drive files via the official Drive API (<code>drive.readonly</code>) instead of anonymous share links. Set <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> in Render environment variables.
+            </p>
+            <div id="google-oauth-status" role="status" style="color: var(--text-secondary); font-size: 0.9rem; margin-bottom: 0.75rem;">
+                Checking Google OAuth status...
+            </div>
+            <div style="font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 1rem;">
+                Authorized redirect URI: <code id="google-oauth-redirect-uri" style="font-family: var(--font-mono); color: #93c5fd;">Loading...</code>
+            </div>
+            <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+                <a id="google-oauth-connect-btn" class="btn btn-primary btn-sm" href="/api/auth/google/start" style="display: none; text-decoration: none;">Connect Google Drive</a>
+                <button type="button" id="google-oauth-disconnect-btn" class="btn btn-danger btn-sm" onclick="disconnectGoogleOAuth()" style="display: none;">Disconnect</button>
+            </div>
+        </div>
+
+        <div class="card">
             <div class="card-title">Configuration storage</div>
             <div id="storage-status" role="status">Checking configuration storage...</div>
             <button type="button" class="btn btn-secondary" onclick="syncStorageNow()">Sync from storage</button>

@@ -2,13 +2,18 @@ import os
 import uuid
 import time
 import gc
-from flask import Flask, jsonify, request, render_template, send_from_directory
+from flask import Flask, jsonify, redirect, request, render_template, send_from_directory
 from werkzeug.utils import secure_filename
+import drive_source
+import google_oauth
 import player
 import runner
 
 app = Flask(__name__, template_folder='pages')
 settings_mgr = runner.settings_mgr
+drive_source.set_auth_provider(
+    lambda: google_oauth.get_valid_access_token(settings_mgr.get_google_oauth_refresh_token)
+)
 APP_VERSION = "3.7.01"
 
 UPLOAD_FOLDER = os.path.join(os.getcwd(), 'uploads')
@@ -419,6 +424,60 @@ def api_download_ffmpeg():
         return jsonify({"success": True, "message": "FFmpeg is already installed."})
     player.download_ffmpeg_background()
     return jsonify({"success": True, "message": "Download started in background."})
+
+# 9b. Optional Google OAuth 2.0 (Google Drive read-only access)
+@app.route('/api/auth/google/status', methods=['GET'])
+def api_google_oauth_status():
+    cfg = settings_mgr.get_config(include_secrets=False)
+    oauth = cfg.get("settings", {}).get("google_oauth", {})
+    return jsonify({
+        "configured": google_oauth.is_configured(),
+        "connected": bool(oauth.get("connected")),
+        "email": oauth.get("email", ""),
+        "redirect_uri": google_oauth.resolve_redirect_uri(request.url_root),
+    })
+
+@app.route('/api/auth/google/start', methods=['GET'])
+def api_google_oauth_start():
+    if not google_oauth.is_configured():
+        return jsonify({
+            "success": False,
+            "error": "Google OAuth is not configured. Set GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Render environment variables."
+        }), 400
+    redirect_uri = google_oauth.resolve_redirect_uri(request.url_root)
+    state = google_oauth.create_state()
+    return redirect(google_oauth.build_auth_url(redirect_uri, state))
+
+@app.route('/api/auth/google/callback', methods=['GET'])
+def api_google_oauth_callback():
+    error = request.args.get("error")
+    if error:
+        import urllib.parse
+        return redirect(f"/settings?google_oauth=error&reason={urllib.parse.quote(error, safe='')}")
+    state = request.args.get("state", "")
+    code = request.args.get("code", "")
+    if not code or not google_oauth.consume_state(state):
+        return redirect("/settings?google_oauth=error&reason=invalid_state")
+    redirect_uri = google_oauth.resolve_redirect_uri(request.url_root)
+    try:
+        tokens = google_oauth.exchange_code_for_tokens(code, redirect_uri)
+        refresh_token = (tokens.get("refresh_token") or "").strip()
+        access_token = (tokens.get("access_token") or "").strip()
+        if not refresh_token and not settings_mgr.get_google_oauth_refresh_token():
+            return redirect("/settings?google_oauth=error&reason=no_refresh_token")
+        email = google_oauth.fetch_user_email(access_token)
+        google_oauth.clear_cache()
+        if not settings_mgr.set_google_oauth(refresh_token, email):
+            return redirect("/settings?google_oauth=error&reason=save_failed")
+        return redirect("/settings?google_oauth=connected")
+    except Exception:
+        return redirect("/settings?google_oauth=error&reason=exchange_failed")
+
+@app.route('/api/auth/google/disconnect', methods=['POST'])
+def api_google_oauth_disconnect():
+    google_oauth.clear_cache()
+    success = settings_mgr.clear_google_oauth()
+    return jsonify({"success": success})
 
 # 10. Render Free-Tier Health & Diagnostic Check
 @app.route('/api/health', methods=['GET'])

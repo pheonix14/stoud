@@ -21,6 +21,24 @@ _metadata = {}
 _inspection_locks = [threading.Lock() for _ in range(64)]
 _TTL = 300
 _AGENT = "Stoud-Video-Reader/1.0"
+_auth_provider = None
+
+
+def set_auth_provider(provider_fn):
+    """Register an optional callable returning a Google OAuth Bearer access token."""
+    global _auth_provider
+    _auth_provider = provider_fn
+
+
+def _api_media_url(url):
+    ident = file_id(url)
+    if not ident:
+        raise DriveUnavailable("Invalid Google Drive file link.")
+    params = {"alt": "media"}
+    resource_key = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("resourcekey")
+    if resource_key:
+        params["resourceKey"] = resource_key[0]
+    return f"https://www.googleapis.com/drive/v3/files/{ident}?" + urllib.parse.urlencode(params)
 
 
 def file_id(url):
@@ -74,8 +92,17 @@ def open_file(url, byte_range=None):
     headers = {"User-Agent": _AGENT}
     if byte_range:
         headers["Range"] = byte_range
+    target_url = direct_url(url)
+    if _auth_provider is not None:
+        try:
+            token = (_auth_provider() or "").strip()
+        except Exception:
+            token = ""
+        if token:
+            target_url = _api_media_url(url)
+            headers["Authorization"] = f"Bearer {token}"
     try:
-        response = urllib.request.urlopen(urllib.request.Request(direct_url(url), headers=headers), timeout=25)
+        response = urllib.request.urlopen(urllib.request.Request(target_url, headers=headers), timeout=25)
     except urllib.error.HTTPError as exc:
         if exc.code == 429:
             with _lock:
