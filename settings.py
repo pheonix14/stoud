@@ -41,6 +41,7 @@ class SettingsManager:
             "email": "",
         }
         self.config = self._load_local()
+        self._resume_active_stream = self._idle_stream()
         self.config["active_stream"] = self._idle_stream()
         if self.supabase_enabled:
             self.sync_from_supabase(seed_if_missing=True)
@@ -206,7 +207,13 @@ class SettingsManager:
         with self._supabase_lock:
             with self.lock:
                 config_to_save = copy.deepcopy(self.config)
-                config_to_save["active_stream"] = self._idle_stream()
+                stream_state = config_to_save.get("active_stream") or self._idle_stream()
+                if stream_state.get("status") != "streaming" and self._resume_active_stream.get("status") == "streaming":
+                    stream_state = copy.deepcopy(self._resume_active_stream)
+                stream_state = dict(stream_state)
+                stream_state["pid"] = None
+                stream_state["log_file"] = None
+                config_to_save["active_stream"] = stream_state
                 enabled = self.config.get("settings", {}).get("github_backup", {}).get("enabled")
             if not self._write_local(config_to_save):
                 return False
@@ -241,7 +248,10 @@ class SettingsManager:
         if not self.supabase_enabled:
             return True
         snapshot = copy.deepcopy(config_snapshot)
-        idle_stream = self._idle_stream()
+        raw_stream = snapshot.get("active_stream") if isinstance(snapshot.get("active_stream"), dict) else self._idle_stream()
+        persisted_stream = dict(raw_stream)
+        persisted_stream["pid"] = None
+        persisted_stream["log_file"] = None
         settings_copy = dict(snapshot.get("settings") or {})
         destinations = settings_copy.pop("destinations", [])
         settings_copy.pop("google_oauth", None)
@@ -262,7 +272,7 @@ class SettingsManager:
                     "id": "default",
                     "destinations": destinations,
                     "saved_videos": saved_videos,
-                    "active_stream": idle_stream,
+                    "active_stream": persisted_stream,
                     "updated_at": now_iso,
                 }).encode("utf-8"),
                 headers=headers,
@@ -276,7 +286,7 @@ class SettingsManager:
                     "schedules": schedules,
                     "playlists": playlists,
                     "queue": queue,
-                    "active_stream": idle_stream,
+                    "active_stream": persisted_stream,
                     "updated_at": now_iso,
                 }).encode("utf-8"),
                 headers=headers,
@@ -326,15 +336,27 @@ class SettingsManager:
                 if existing_oauth:
                     merged_settings["google_oauth"] = existing_oauth
 
+                live_stream = (live_row or {}).get("active_stream")
+                cfg_stream = (cfg_row or {}).get("active_stream")
+                chosen_stream = self._idle_stream()
+                if isinstance(live_stream, dict) and live_stream.get("status") == "streaming":
+                    chosen_stream = copy.deepcopy(live_stream)
+                elif isinstance(cfg_stream, dict) and cfg_stream.get("status") == "streaming":
+                    chosen_stream = copy.deepcopy(cfg_stream)
+                chosen_stream["pid"] = None
+                chosen_stream["log_file"] = None
+                saved_queue = (cfg_row or {}).get("queue") if isinstance((cfg_row or {}).get("queue"), list) else []
+
                 remote_config = self._normalize_config({
                     "settings": merged_settings,
                     "schedules": (cfg_row or {}).get("schedules") or [],
                     "playlists": (cfg_row or {}).get("playlists") or [],
-                    "queue": (cfg_row or {}).get("queue") or [],
+                    "queue": saved_queue,
                     "saved_videos": (live_row or {}).get("saved_videos") or [],
                     "active_stream": self._idle_stream(),
                 })
                 with self.lock:
+                    self._resume_active_stream = chosen_stream
                     self.config = remote_config
                     if not self._write_local(copy.deepcopy(remote_config)):
                         self.supabase_last_error = "Supabase tables loaded but local cache save failed."
@@ -751,12 +773,34 @@ class SettingsManager:
         with self.lock:
             return copy.deepcopy(self.config.get("active_stream", {}))
 
-    def update_active_stream(self, active_dict):
-        """Runtime stream state is memory-only; it should not hit disk every few seconds."""
+    def get_resume_snapshot(self):
+        with self.lock:
+            stream = copy.deepcopy(self._resume_active_stream)
+            queue = copy.deepcopy(self.config.get("queue", []))
+            if not isinstance(queue, list):
+                queue = []
+            return stream, queue
+
+    def persist_runtime_state(self, active_stream=None, queue=None):
+        with self.lock:
+            if isinstance(active_stream, dict):
+                cleaned = copy.deepcopy(active_stream)
+                cleaned["pid"] = None
+                cleaned["log_file"] = None
+                self.config["active_stream"] = copy.deepcopy(cleaned)
+                self._resume_active_stream = copy.deepcopy(cleaned)
+            if isinstance(queue, list):
+                self.config["queue"] = copy.deepcopy(queue)
+        return self.save()
+
+    def update_active_stream(self, active_dict, persist=False):
+        """Runtime stream state stays in memory by default; persist=True syncs state transitions to Supabase."""
         if not isinstance(active_dict, dict):
             return False
         with self.lock:
-            self.config.setdefault("active_stream", self._idle_stream()).update(
-                copy.deepcopy(active_dict)
-            )
+            current = self.config.setdefault("active_stream", self._idle_stream())
+            current.update(copy.deepcopy(active_dict))
+            snapshot = copy.deepcopy(current)
+        if persist:
+            return self.persist_runtime_state(active_stream=snapshot)
         return True

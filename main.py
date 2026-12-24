@@ -244,7 +244,7 @@ def api_start_stream():
                 budget_mode=budget_mode, portrait_mode=portrait_mode,
                 keep_rtmp_alive=bool(items), download_first=download_first
             )
-            settings_mgr.update_active_stream({
+            runner.persist_runtime_state(active_stream={
                 "status": "streaming",
                 "current_video": {"title": first_item.get("title", info.get("title")), "url": first_item["url"]},
                 "start_time": info.get("start_time")
@@ -279,7 +279,7 @@ def api_start_stream():
             budget_mode=budget_mode, portrait_mode=portrait_mode,
             keep_rtmp_alive=bool(final_queue), download_first=download_first
         )
-        settings_mgr.update_active_stream({
+        runner.persist_runtime_state(active_stream={
             "status": "streaming",
             "current_video": {"title": first_item.get("title", info.get("title")), "url": first_item["url"]},
             "start_time": info.get("start_time")
@@ -295,7 +295,7 @@ def api_stop_stream():
     runner.active_schedule_id = None
     success = player.stop_stream()
     gc.collect()
-    settings_mgr.update_active_stream({
+    runner.persist_runtime_state(active_stream={
         "status": "idle",
         "current_video": None,
         "start_time": None
@@ -328,6 +328,7 @@ def api_remove_queue(idx):
 @app.route('/api/queue/clear', methods=['POST'])
 def api_clear_queue():
     runner.current_queue = []
+    runner.persist_runtime_state()
     player.add_log("Active playback queue cleared.")
     return jsonify({"success": True})
 

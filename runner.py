@@ -46,6 +46,42 @@ def parse_schedule_time(time_str):
         print(f"Error parsing schedule time '{time_str}': {e}")
         return None
 
+def persist_runtime_state(active_stream=None):
+    """Persist queue and stream transitions to Supabase tables without breaking playback."""
+    try:
+        settings_mgr.persist_runtime_state(active_stream=active_stream, queue=list(current_queue))
+    except Exception as exc:
+        print(f"Runtime state persist warning: {exc}")
+
+
+def restore_runtime_state():
+    """Restore saved queue and any interrupted stream after a restart or redeploy."""
+    global current_queue
+    try:
+        resume_stream, resume_queue = settings_mgr.get_resume_snapshot()
+    except Exception as exc:
+        print(f"Runtime state restore warning: {exc}")
+        return False
+
+    restored = list(resume_queue) if isinstance(resume_queue, list) else []
+    did_restore = bool(restored)
+    video = (resume_stream or {}).get("current_video") or {}
+    if isinstance(resume_stream, dict) and resume_stream.get("status") == "streaming" and video.get("url"):
+        if not restored or restored[0].get("url") != video.get("url"):
+            restored.insert(0, {
+                "url": video.get("url"),
+                "title": video.get("title") or "Resumed Stream",
+                "type": "gdrive" if "drive.google.com" in video.get("url", "") else "direct",
+                "is_shard": False,
+            })
+        did_restore = True
+        player.add_log(f"Recovered interrupted stream after restart: '{video.get('title') or video.get('url')}'")
+
+    if did_restore:
+        current_queue = restored
+    return did_restore
+
+
 def add_sharded_to_queue(url, title, shard_duration_minutes=30, info=None):
     """Queue one source without splitting its playback."""
     if not url:
@@ -56,6 +92,7 @@ def add_sharded_to_queue(url, title, shard_duration_minutes=30, info=None):
         "type": "gdrive" if "drive.google.com" in url else "direct",
         "is_shard": False,
     })
+    persist_runtime_state()
     return True, 1
 
 def add_to_queue(url, title, auto_shard=None):
@@ -65,6 +102,8 @@ def add_to_queue(url, title, auto_shard=None):
         try:
             items = player.extract_playlist_items(url)
             current_queue.extend(items)
+            if items:
+                persist_runtime_state()
             return bool(items)
         except Exception as exc:
             player.add_log(f"Playlist could not be loaded: {exc}")
@@ -77,6 +116,7 @@ def remove_from_queue(idx):
     if 0 <= idx < len(current_queue):
         removed = current_queue.pop(idx)
         player.add_log(f"Removed video from active queue: '{removed.get('title')}'")
+        persist_runtime_state()
         return True
     return False
 
@@ -220,17 +260,17 @@ def runner_loop():
                             portrait_mode=settings.get("portrait_mode", False),
                             keep_rtmp_alive=bool(next_item.get("is_shard") or current_queue)
                         )
-                        settings_mgr.update_active_stream({
+                        persist_runtime_state(active_stream={
                             "status": "streaming",
-                                "current_video": {
-                                    "title": title,
-                                    "url": url,
-                                    "is_shard": bool(next_item.get("is_shard")),
-                                    "original_url": next_item.get("original_url"),
-                                    "base_title": next_item.get("base_title"),
-                                    "shard_duration_minutes": next_item.get("shard_duration_minutes"),
-                                },
-                            "start_time": time.time()
+                            "current_video": {
+                                "title": title,
+                                "url": url,
+                                "is_shard": bool(next_item.get("is_shard")),
+                                "original_url": next_item.get("original_url"),
+                                "base_title": next_item.get("base_title"),
+                                "shard_duration_minutes": next_item.get("shard_duration_minutes"),
+                            },
+                            "start_time": time.time(),
                         })
                     except Exception as e:
                         player.add_log(f"Queue error on '{title}': {str(e)}")
@@ -244,10 +284,10 @@ def runner_loop():
                         active_schedule_id = None
                         
                     if active_stream.get("status") != "idle":
-                        settings_mgr.update_active_stream({
+                        persist_runtime_state(active_stream={
                             "status": "idle",
                             "current_video": None,
-                            "start_time": None
+                            "start_time": None,
                         })
             else:
                 # Active streaming checks
@@ -317,6 +357,7 @@ def start_runner():
     if runner_running:
         return
     runner_running = True
+    restore_runtime_state()
     
     runner_thread = threading.Thread(target=runner_loop, daemon=True)
     runner_thread.start()
