@@ -29,106 +29,30 @@ def parse_schedule_time(time_str):
         return None
 
 def add_sharded_to_queue(url, title, shard_duration_minutes=30, info=None):
-    """
-    Split a 50GB Google Drive or long video into sequential playback shards.
-    Each shard is streamed with Range headers and fresh URL tokens.
-    """
-    global current_queue
+    """Queue one source without splitting its playback."""
     if not url:
         return False, 0
-    try:
-        shard_duration_minutes = int(shard_duration_minutes)
-    except (TypeError, ValueError):
-        return False, 0
-    if not 1 <= shard_duration_minutes <= 180:
-        return False, 0
-
-    player.add_log(f"[Sharder] Inspecting video for a {shard_duration_minutes}-minute shard plan.")
-    info = info or player.inspect_media(url)
-    duration = info.get("duration")
-    size_gb = info.get("filesize_gb")
-    video_title = title or info.get("title") or "Sharded Video"
-    
-    shard_secs = shard_duration_minutes * 60
-    
-    if duration and duration > shard_secs:
-        total_shards = math.ceil(duration / shard_secs)
-        player.add_log(f"[Sharder] Splitting into {total_shards} shards ({shard_duration_minutes}m each). Total Duration: {info.get('duration_formatted')} | Size: {size_gb or 'N/A'} GB")
-        
-        for i in range(total_shards):
-            offset = i * shard_secs
-            dur = min(shard_secs, int(duration - offset))
-            start_str = time.strftime('%H:%M:%S', time.gmtime(offset))
-            end_str = time.strftime('%H:%M:%S', time.gmtime(offset + dur))
-            
-            video_type = "youtube" if ("youtube.com" in url or "youtu.be" in url) else ("gdrive" if "drive.google.com" in url else "direct")
-            shard_item = {
-                "url": url,
-                "title": f"[Shard {i+1}/{total_shards}] {video_title} ({start_str} - {end_str})",
-                "type": video_type,
-                "start_offset": offset,
-                "duration": dur,
-                "shard_index": i + 1,
-                "shard_total": total_shards,
-                "original_url": url,
-                "base_title": video_title,
-                "shard_duration_minutes": shard_duration_minutes,
-                "is_shard": True
-            }
-            current_queue.append(shard_item)
-            
-        player.add_log(f"[Sharder] Successfully queued {total_shards} shards for seamless 24/7 streaming.")
-        return True, total_shards
-    else:
-        if not duration and (size_gb or 0) >= 1.0:
-            player.add_log("[Sharder] Could not confirm the video duration. Refusing to send a large file as one unsharded stream.")
-            return False, 0
-        # File has unknown duration or is shorter than shard duration: queue as single range-sharded stream
-        video_type = "gdrive" if "drive.google.com" in url else "direct"
-        item = {
-            "url": url,
-            "title": f"{video_title} (Range Stream)",
-            "type": video_type,
-            "start_offset": 0,
-            "duration": None,
-            "shard_index": 1,
-            "shard_total": 1,
-            "original_url": url,
-            "is_shard": False
-        }
-        current_queue.append(item)
-        player.add_log(f"Queued single range-streaming item: '{video_title}'")
-        return True, 1
+    current_queue.append({
+        "url": url,
+        "title": title or "Video",
+        "type": "gdrive" if "drive.google.com" in url else "direct",
+        "is_shard": False,
+    })
+    return True, 1
 
 def add_to_queue(url, title, auto_shard=None):
-    global current_queue
+    if not url:
+        return False
     if "list=" in url or "playlist" in url:
         try:
             items = player.extract_playlist_items(url)
             current_queue.extend(items)
-            player.add_log(f"Added {len(items)} playlist items to active queue.")
-            return True
-        except Exception as e:
-            player.add_log(f"Failed to add playlist to queue: {str(e)}")
+            return bool(items)
+        except Exception as exc:
+            player.add_log(f"Playlist could not be loaded: {exc}")
             return False
-            
-    # Check settings for auto-sharding Drive & long YouTube files
-    cfg = settings_mgr.get_config().get("settings", {})
-    should_shard = auto_shard if auto_shard is not None else cfg.get("auto_shard_drive", True)
-    shard_mins = cfg.get("shard_duration_minutes", 30)
-    
-    is_streamable = ("drive.google.com" in url or "youtube.com" in url or "youtu.be" in url)
-    if should_shard and is_streamable:
-        info = player.inspect_media(url)
-        if (info.get("duration") and info.get("duration") > shard_mins * 60) or "drive.google.com" in url:
-            success, _ = add_sharded_to_queue(url, title, shard_duration_minutes=shard_mins, info=info)
-            return success
-
-    video_type = "youtube" if ("youtube.com" in url or "youtu.be" in url) else ("gdrive" if "drive.google.com" in url else "direct")
-    item = {"url": url, "title": title, "type": video_type}
-    current_queue.append(item)
-    player.add_log(f"Added video to active queue: '{title}'")
-    return True
+    success, _ = add_sharded_to_queue(url, title)
+    return success
 
 def remove_from_queue(idx):
     global current_queue
@@ -348,12 +272,7 @@ def runner_loop():
                                     active_schedule_id = None
                                     continue
                             else:
-                                # Check if Drive auto-shard applies
-                                if settings.get("auto_shard_drive", True) and "drive.google.com" in target_url:
-                                    add_sharded_to_queue(target_url, s.get("name"), shard_duration_minutes=settings.get("shard_duration_minutes", 30))
-                                    continue
-                                else:
-                                    items_to_queue.append({"url": target_url, "title": s.get("name")})
+                                items_to_queue.append({"url": target_url, "title": s.get("name"), "is_shard": False})
                                     
                             if outro_enabled and ending_url:
                                 outro_media = player.get_media_from_path(ending_url)

@@ -9,7 +9,7 @@ import runner
 
 app = Flask(__name__, template_folder='pages')
 settings_mgr = runner.settings_mgr
-APP_VERSION = "3.5.1"
+APP_VERSION = "3.6.0"
 
 UPLOAD_FOLDER = os.path.join(os.getcwd(), 'uploads')
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
@@ -170,25 +170,6 @@ def api_start_stream():
     gc.collect()
     
     try:
-        # Determine whether to use sharded queue
-        info = None
-        is_gdrive = "drive.google.com" in url
-        is_youtube = ("youtube.com" in url or "youtu.be" in url) and ("list=" not in url and "playlist" not in url)
-        auto_shard_setting = settings.get("auto_shard_drive", True)
-        
-        if force_shard is not None:
-            use_sharding = force_shard
-        elif auto_shard_setting:
-            if is_gdrive:
-                use_sharding = True
-            elif is_youtube:
-                info = player.inspect_media(url)
-                use_sharding = bool(info.get("duration") and info.get("duration") > shard_mins * 60)
-            else:
-                use_sharding = False
-        else:
-            use_sharding = False
-        
         # A: YouTube Playlist
         if "list=" in url or "playlist" in url:
             items = player.extract_playlist_items(url)
@@ -209,57 +190,6 @@ def api_start_stream():
             })
             return jsonify({"success": True, "stream": info, "sharded": False})
             
-        # B: Google Drive 50GB or Long YouTube Video Sharding Mode
-        if use_sharding:
-            media_label = "YouTube Video" if is_youtube else "Google Drive Video"
-            player.add_log(f"[Sharder] Triggering Sharded Stream Pipeline for {media_label} ({shard_mins}m per shard)...")
-            runner.current_queue = []
-            success, shard_count = runner.add_sharded_to_queue(
-                url,
-                data.get("title", media_label),
-                shard_duration_minutes=shard_mins,
-                info=info if is_youtube else None,
-            )
-            if not success or not runner.current_queue:
-                return jsonify({"success": False, "error": "Could not build a safe shard plan. Check the video link and its duration."}), 400
-            
-            if runner.current_queue:
-                first_item = runner.current_queue.pop(0)
-                shard_info = {
-                    "index": first_item.get("shard_index", 1),
-                    "total": first_item.get("shard_total", shard_count)
-                }
-                info = player.start_stream(
-                    first_item["url"],
-                    enabled_dests,
-                    quality,
-                    budget_mode=budget_mode,
-                    start_offset=first_item.get("start_offset", 0),
-                    duration=first_item.get("duration"),
-                    shard_info=shard_info,
-                    portrait_mode=portrait_mode,
-                    keep_rtmp_alive=True
-                )
-                settings_mgr.update_active_stream({
-                    "status": "streaming",
-                    "current_video": {
-                        "title": first_item.get("title"),
-                        "url": first_item["url"],
-                        "is_shard": bool(first_item.get("is_shard")),
-                        "original_url": first_item.get("original_url"),
-                        "base_title": first_item.get("base_title"),
-                        "shard_duration_minutes": first_item.get("shard_duration_minutes"),
-                    },
-                    "start_time": info.get("start_time")
-                })
-                return jsonify({
-                    "success": True,
-                    "stream": info,
-                    "sharded": True,
-                    "total_shards": shard_count,
-                    "message": f"Successfully launched Shard 1 of {shard_count}. Remaining shards are queued."
-                })
-                
         # C: Standard Single Stream
         intro_enabled = settings.get("intro_enabled", False)
         outro_enabled = settings.get("outro_enabled", False)
@@ -364,6 +294,11 @@ def get_config():
 
 @app.route('/api/config/sync', methods=['POST'])
 def sync_config():
+    if settings_mgr.supabase_enabled:
+        success = settings_mgr.sync_from_supabase(seed_if_missing=True)
+        if not success:
+            return jsonify({"success": False, "error": "Supabase config sync failed."}), 503
+        return jsonify({"success": True})
     success = settings_mgr.sync_from_github()
     if not success:
         return jsonify({"success": False, "error": "GitHub sync failed. Check the repository, branch, file path, and token."}), 400

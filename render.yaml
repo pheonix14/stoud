@@ -7,6 +7,12 @@ services:
     healthCheckPath: /api/health
     autoDeploy: true
     envVars:
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_KEY
+        sync: false
+      - key: SUPABASE_ENABLED
+        value: "true"
       - key: PORT
         value: 10000
       - key: STOUD_RAM_LIMIT_MB

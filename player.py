@@ -12,6 +12,7 @@ import tempfile
 import zipfile
 import shutil
 import gc
+from drive_stream import DriveStream
 
 active_process = None
 rtmp_relay_process = None
@@ -529,7 +530,7 @@ stats_regex = re.compile(
     r'frame=\s*(?P<frame>\d+)\s+fps=\s*(?P<fps>[\d\.]+)\s+q=.*size=\s*(?P<size>\d+\w*)\s+time=\s*(?P<time>[\d\:\.]+)\s+bitrate=\s*(?P<bitrate>[\d\.]+kbits/s|N/A)\s+speed=\s*(?P<speed>[\d\.]+x)'
 )
 
-def log_reader_thread(process):
+def log_reader_thread(process, drive_stream=None):
     global active_stream_info, active_process
     try:
         while True:
@@ -556,6 +557,8 @@ def log_reader_thread(process):
         add_log(f"Error reading FFmpeg log: {str(e)}")
     finally:
         rc = process.wait()
+        if drive_stream is not None:
+            drive_stream.close()
         add_log(f"FFmpeg process exited with code {rc}")
         if active_process and active_process.pid == process.pid:
             active_process = None
@@ -786,6 +789,7 @@ def _start_stream_impl(video_url, destinations, quality="copy", budget_mode=True
     is_combined = True
     user_agent_str = None
     filesize_gb = None
+    drive_stream = None
     
     try:
         if is_youtube:
@@ -797,6 +801,10 @@ def _start_stream_impl(video_url, destinations, quality="copy", budget_mode=True
             if size_bytes:
                 filesize_gb = round(size_bytes / (1024 ** 3), 2)
                 add_log(f"[GDrive Range Sharder] Stream target size: {filesize_gb} GB. Direct Range-streaming enabled.")
+            drive_stream = DriveStream(lambda: resolve_gdrive_url(video_url))
+            drive_stream.source = (video_input, user_agent_str)
+            video_input = drive_stream.url
+            user_agent_str = None
         else:
             video_input = video_url
             title = "Direct Video Stream"
@@ -882,6 +890,8 @@ def _start_stream_impl(video_url, destinations, quality="copy", budget_mode=True
                 env=env
             )
     except Exception as e:
+        if drive_stream is not None:
+            drive_stream.close()
         add_log(f"Failed to start FFmpeg subprocess: {str(e)}")
         raise Exception(f"Failed to start FFmpeg subprocess: {str(e)}")
         
@@ -907,7 +917,7 @@ def _start_stream_impl(video_url, destinations, quality="copy", budget_mode=True
     
     add_log(f"Stream online! PID: {active_process.pid}. Broadcasting live.")
     
-    active_thread = threading.Thread(target=log_reader_thread, args=(active_process,), daemon=True)
+    active_thread = threading.Thread(target=log_reader_thread, args=(active_process, drive_stream), daemon=True)
     active_thread.start()
     
     if budget_mode:

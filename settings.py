@@ -4,6 +4,7 @@ import json
 import os
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -14,13 +15,23 @@ CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.j
 class SettingsManager:
     """Keep one in-memory configuration and persist changes atomically."""
 
-    def __init__(self, filepath=CONFIG_PATH):
+    def __init__(self, filepath=CONFIG_PATH, supabase_url=None, supabase_key=None, supabase_enabled=None):
         self.filepath = filepath
         self.lock = threading.RLock()
         self._backup_lock = threading.Lock()
+        self._supabase_lock = threading.Lock()
+        self.supabase_url = (supabase_url if supabase_url is not None else os.environ.get("SUPABASE_URL", "")).strip().rstrip("/")
+        self.supabase_key = (supabase_key if supabase_key is not None else os.environ.get("SUPABASE_KEY", "")).strip()
+        enabled_value = supabase_enabled if supabase_enabled is not None else os.environ.get("SUPABASE_ENABLED", "false")
+        self.supabase_enabled = str(enabled_value).lower() in {"1", "true", "yes", "on"} and bool(self.supabase_url and self.supabase_key)
+        self.supabase_last_sync = None
+        self.supabase_last_error = ""
+        self.supabase_ready = False
         self.config = self._load_local()
         self.config["active_stream"] = self._idle_stream()
-        if self.config.get("settings", {}).get("github_backup", {}).get("enabled"):
+        if self.supabase_enabled:
+            self.sync_from_supabase(seed_if_missing=True)
+        elif self.config.get("settings", {}).get("github_backup", {}).get("enabled"):
             self.sync_from_github()
 
     @staticmethod
@@ -131,6 +142,11 @@ class SettingsManager:
     def get_config(self, include_secrets=False):
         with self.lock:
             snapshot = copy.deepcopy(self.config)
+            snapshot["storage_status"] = {
+                "supabase_enabled": self.supabase_enabled,
+                "supabase_last_sync": self.supabase_last_sync,
+                "supabase_last_error": self.supabase_last_error,
+            }
         if include_secrets:
             return snapshot
         github = snapshot.get("settings", {}).get("github_backup", {})
@@ -142,15 +158,109 @@ class SettingsManager:
         return snapshot
 
     def save(self):
-        with self.lock:
-            config_to_save = copy.deepcopy(self.config)
-            config_to_save["active_stream"] = self._idle_stream()
+        with self._supabase_lock:
+            with self.lock:
+                config_to_save = copy.deepcopy(self.config)
+                config_to_save["active_stream"] = self._idle_stream()
+                enabled = self.config.get("settings", {}).get("github_backup", {}).get("enabled")
             if not self._write_local(config_to_save):
                 return False
-            enabled = self.config.get("settings", {}).get("github_backup", {}).get("enabled")
+            if self.supabase_enabled and not self.supabase_ready:
+                self.supabase_last_error = "Load the Supabase config before saving."
+                return False
+            if self.supabase_enabled and not self._write_supabase_snapshot(config_to_save):
+                return False
         if enabled:
             threading.Thread(target=self._backup_to_github, daemon=True).start()
         return True
+
+    def _supabase_request(self, method, endpoint, body=None, headers=None):
+        request_headers = {
+            "apikey": self.supabase_key,
+            "User-Agent": "Stoud-Config-Sync",
+            "Accept": "application/json",
+        }
+        if headers:
+            request_headers.update(headers)
+        request = urllib.request.Request(
+            f"{self.supabase_url}/storage/v1{endpoint}",
+            data=body,
+            headers=request_headers,
+            method=method,
+        )
+        with urllib.request.urlopen(request, timeout=12) as response:
+            return response.read()
+
+    def _write_supabase_snapshot(self, config_snapshot):
+        if not self.supabase_enabled:
+            return True
+        snapshot = copy.deepcopy(config_snapshot)
+        snapshot["active_stream"] = self._idle_stream()
+        body = json.dumps(snapshot, indent=2).encode("utf-8")
+        try:
+            self._supabase_request(
+                "POST",
+                "/object/stoud_config/stoud_config.json",
+                body=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "x-upsert": "true",
+                    "cache-control": "no-cache",
+                },
+            )
+            with self.lock:
+                self.supabase_last_sync = int(time.time())
+                self.supabase_last_error = ""
+                self.supabase_ready = True
+            return True
+        except Exception as exc:
+            with self.lock:
+                self.supabase_last_error = f"Supabase save failed: {type(exc).__name__}"
+            print(f"Supabase config save failed: {type(exc).__name__}")
+            return False
+
+    def sync_from_supabase(self, seed_if_missing=False):
+        """Load the private config object, or seed it from the local config on first boot."""
+        if not self.supabase_enabled:
+            return False
+        with self._supabase_lock:
+            try:
+                try:
+                    raw_config = self._supabase_request(
+                        "GET",
+                        "/object/authenticated/stoud_config/stoud_config.json",
+                    )
+                except urllib.error.HTTPError as exc:
+                    error_body = exc.read().decode("utf-8", errors="replace").lower()
+                    if exc.code == 404 or (exc.code == 400 and "not found" in error_body):
+                        if not seed_if_missing:
+                            with self.lock:
+                                self.supabase_last_error = "Supabase config object is missing."
+                            return False
+                        with self.lock:
+                            initial_config = copy.deepcopy(self.config)
+                        return self._write_supabase_snapshot(initial_config)
+                    raise
+
+                remote_config = json.loads(raw_config.decode("utf-8"))
+                if not isinstance(remote_config, dict):
+                    raise ValueError("Supabase config object must contain a JSON object.")
+                remote_config = self._normalize_config(remote_config)
+                remote_config["active_stream"] = self._idle_stream()
+                with self.lock:
+                    self.config = remote_config
+                    if not self._write_local(copy.deepcopy(remote_config)):
+                        self.supabase_last_error = "Supabase config loaded but local cache save failed."
+                        return False
+                    self.supabase_last_sync = int(time.time())
+                    self.supabase_last_error = ""
+                    self.supabase_ready = True
+                return True
+            except Exception as exc:
+                with self.lock:
+                    self.supabase_last_error = f"Supabase sync failed: {type(exc).__name__}"
+                print(f"Supabase config sync failed: {type(exc).__name__}")
+                return False
 
     def sync_from_github(self, force=True):
         """Pull the configured backup once at startup or on an explicit user request."""

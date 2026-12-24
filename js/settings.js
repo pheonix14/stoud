@@ -63,6 +63,15 @@ async function loadConfig() {
         const response = await fetch("/api/config", { cache: "no-store" });
         if (!response.ok) throw new Error(`Configuration request failed (${response.status}).`);
         const config = await response.json();
+        const storage = config.storage_status || {};
+        const storageStatus = document.getElementById("storage-status");
+        if (storageStatus) {
+            storageStatus.textContent = storage.supabase_enabled
+                ? (storage.supabase_last_error || (storage.supabase_last_sync
+                    ? `Supabase synced ${new Date(storage.supabase_last_sync * 1000).toLocaleString()}`
+                    : "Supabase is waiting for its first sync."))
+                : "Local storage only. Supabase is not enabled on this server.";
+        }
         
         const s = config.settings || {};
         document.getElementById("default-quality").value = s.quality || "copy";
@@ -152,6 +161,22 @@ function addNewDestinationRow() {
         rtmp_url: "",
         stream_key: "",
         enabled: true
+    });
+    renderDestinations();
+}
+
+function addTwitchDestination() {
+    syncDestinationsFromDOM();
+    if (destinationsList.some(d => (d.rtmp_url || "").includes("twitch.tv"))) {
+        showToast("Twitch is already configured.");
+        return;
+    }
+    destinationsList.push({
+        id: crypto.randomUUID(),
+        name: "Twitch",
+        rtmp_url: "rtmp://live.twitch.tv/app",
+        stream_key: "",
+        enabled: false
     });
     renderDestinations();
 }
@@ -305,6 +330,19 @@ async function saveAllSettings() {
     } finally {
         saveButton.disabled = false;
         saveButton.textContent = "Save Configuration Changes";
+    }
+}
+
+async function syncStorageNow() {
+    const status = document.getElementById("storage-status");
+    status.textContent = "Syncing from Supabase...";
+    try {
+        const response = await fetch("/api/config/sync", { method: "POST" });
+        const data = await response.json();
+        if (!response.ok || !data.success) throw new Error(data.error || "Sync failed.");
+        await loadConfig();
+    } catch (error) {
+        status.textContent = error.message;
     }
 }
 

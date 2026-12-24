@@ -113,40 +113,19 @@ class TestVideoSharding(unittest.TestCase):
     def tearDown(self):
         runner.current_queue = self.original_queue
 
-    def test_known_duration_is_split_into_video_segments(self):
-        with patch.object(player, "inspect_media", return_value={
-            "duration": 3901,
-            "filesize_gb": 4.2,
-            "title": "Long video",
-            "duration_formatted": "01:05:01",
-        }):
-            success, total = runner.add_sharded_to_queue(
-                "https://drive.google.com/file/d/example/view",
-                "Long video",
-                shard_duration_minutes=30,
-            )
-
-        self.assertTrue(success)
-        self.assertEqual(total, 3)
-        self.assertEqual([item["start_offset"] for item in runner.current_queue], [0, 1800, 3600])
-        self.assertEqual([item["duration"] for item in runner.current_queue], [1800, 1800, 301])
-        self.assertTrue(all(item["is_shard"] for item in runner.current_queue))
-
-    def test_large_file_without_confirmed_duration_is_rejected(self):
-        with patch.object(player, "inspect_media", return_value={
-            "duration": None,
-            "filesize_gb": 50,
-            "title": "Large video",
-        }):
+    def test_large_videos_remain_single_queue_items(self):
+        for duration in (3901, None):
+            runner.current_queue.clear()
             success, total = runner.add_sharded_to_queue(
                 "https://drive.google.com/file/d/example/view",
                 "Large video",
                 shard_duration_minutes=30,
+                info={"duration": duration, "filesize_gb": 50},
             )
-
-        self.assertFalse(success)
-        self.assertEqual(total, 0)
-        self.assertEqual(runner.current_queue, [])
+            self.assertTrue(success)
+            self.assertEqual(total, 1)
+            self.assertEqual(len(runner.current_queue), 1)
+            self.assertFalse(runner.current_queue[0]["is_shard"])
 
     def test_segments_feed_a_single_continuous_rtmp_relay(self):
         destination = [{
