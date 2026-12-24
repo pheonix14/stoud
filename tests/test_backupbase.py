@@ -25,6 +25,7 @@ class BackupBaseFallbackTests(unittest.TestCase):
 
         import backupbase
         self.assertEqual(backupbase.SUPABASE_URL, "https://tqokmuqqxypatwhmgzgx.supabase.co")
+        self.assertEqual(backupbase.SUPABASE_PUBLISHABLE_KEY, "sb_publishable_0fnAT-XgDdYG8yMax3_rSw__ejXc1WX")
         self.assertEqual(backupbase.SUPABASE_KEY, "")
 
     def test_settings_uses_backupbase_url_when_env_missing_and_stays_disabled_without_key(self):
@@ -55,16 +56,16 @@ class BackupBaseFallbackTests(unittest.TestCase):
                 self.assertEqual(mgr_ov.supabase_url, "https://override.supabase.co")
                 self.assertTrue(mgr_ov.supabase_enabled)
 
-    def test_release_version_is_3_9_1_everywhere(self):
+    def test_release_version_is_3_9_2_everywhere(self):
         import main
-        self.assertEqual(main.APP_VERSION, "3.9.1")
+        self.assertEqual(main.APP_VERSION, "3.9.2")
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("# Stoud 3.9.1", readme)
-        self.assertNotIn("3.9.0", readme)
+        self.assertIn("# Stoud 3.9.2", readme)
+        self.assertNotIn("3.9.1", readme)
         for page in ("index.html", "scheduled.html", "playlists.html", "saved.html", "settings.html"):
             html = (REPO_ROOT / "pages" / page).read_text(encoding="utf-8")
-            self.assertIn("Stoud 3.9.1", html, f"Missing 3.9.1 in {page}")
-            self.assertNotIn("3.9.0", html, f"Stale 3.9.0 in {page}")
+            self.assertIn("Stoud 3.9.2", html, f"Missing 3.9.2 in {page}")
+            self.assertNotIn("3.9.1", html, f"Stale 3.9.1 in {page}")
 
 
 if __name__ == "__main__":
