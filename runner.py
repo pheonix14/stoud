@@ -3,6 +3,7 @@ import time
 import math
 import datetime
 import threading
+import urllib.parse
 import urllib.request
 from settings import SettingsManager
 import player
@@ -14,7 +15,24 @@ current_queue = []
 active_schedule_id = None
 auto_ping_thread = None
 cleanup_thread = None
+keep_alive_status = {
+    "target_url": "",
+    "interval_seconds": 300,
+    "last_ping_ok": None,
+    "last_ping_time": None,
+    "last_error": "",
+}
 settings_mgr = SettingsManager()
+
+
+def build_keepalive_url(configured_url, render_url, port="5000"):
+    base = (configured_url or "").strip() or (render_url or "").strip()
+    if not base:
+        return f"http://127.0.0.1:{port}/api/health"
+    parsed = urllib.parse.urlsplit(base)
+    if parsed.path in ("", "/"):
+        return urllib.parse.urlunsplit((parsed.scheme, parsed.netloc, "/api/health", parsed.query, ""))
+    return base
 
 def get_current_time():
     return datetime.datetime.now()
@@ -65,32 +83,40 @@ def remove_from_queue(idx):
 def pinger_loop():
     """
     Render Free-Tier Keep-Alive Pinger.
-    Pings the public Render service URL to prevent the 15-minute idle spin-down.
+    Pings its own public Render /api/health URL every 5 minutes to reset the 15-minute idle timer.
     """
     print("Auto-pinger thread started.")
+    # Give Gunicorn a brief window to bind before the first self-ping.
+    time.sleep(15)
     while runner_running:
+        ping_url = ""
+        target_url = ""
         try:
             config = settings_mgr.get_config(include_secrets=True)
-            ping_url = config.get("settings", {}).get("auto_ping_url", "").strip()
-            
-            # Auto-detect Render external URL if not manually configured
-            if not ping_url:
-                ping_url = os.environ.get("RENDER_EXTERNAL_URL", "").strip()
-                
+            configured = config.get("settings", {}).get("auto_ping_url", "").strip()
+            render_url = os.environ.get("RENDER_EXTERNAL_URL", "").strip()
+            ping_url = configured or render_url
             port = os.environ.get("PORT", "5000")
-            target_url = ping_url if ping_url else f"http://127.0.0.1:{port}/api/health"
-            
-            req = urllib.request.Request(target_url, headers={"User-Agent": "Stoud-v3-Render-KeepAlive"})
+            target_url = build_keepalive_url(configured, render_url, port)
+            keep_alive_status["target_url"] = target_url
+            keep_alive_status["interval_seconds"] = 300 if ping_url else 60
+
+            req = urllib.request.Request(target_url, headers={"User-Agent": "Stoud-Render-KeepAlive"})
             with urllib.request.urlopen(req, timeout=10) as resp:
                 resp.read()
+                keep_alive_status["last_ping_ok"] = True
+                keep_alive_status["last_ping_time"] = int(time.time())
+                keep_alive_status["last_error"] = ""
                 if ping_url:
-                    print(f"[Keep-Alive] Pinged external service: {ping_url}")
+                    print(f"[Keep-Alive] Pinged own service: {target_url}")
         except Exception as e:
+            keep_alive_status["last_ping_ok"] = False
+            keep_alive_status["last_ping_time"] = int(time.time())
+            keep_alive_status["last_error"] = f"{type(e).__name__}: {e}"
             if ping_url:
-                print(f"[Keep-Alive Error] Could not ping {ping_url}: {e}")
-        
-        # Ping every 5 minutes (300 seconds) to easily stay well within Render's 15-min spin-down window
-        # When idle/local, check every 60s
+                print(f"[Keep-Alive Error] Could not ping {target_url}: {e}")
+
+        # Ping every 5 minutes (300s) to stay well within Render's 15-min idle spin-down window
         sleep_secs = 300 if ping_url else 60
         time.sleep(sleep_secs)
 

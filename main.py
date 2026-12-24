@@ -570,6 +570,7 @@ def api_health():
         "is_sharded": player.active_stream_info.get("is_sharded", False),
         "shard_info": player.active_stream_info.get("shard_info"),
         "render_url": os.environ.get("RENDER_EXTERNAL_URL", "local"),
+        "keep_alive": dict(runner.keep_alive_status),
         "config_sync": {
             "enabled": settings_mgr.supabase_enabled,
             "ready": settings_mgr.supabase_ready,
