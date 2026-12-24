@@ -1,4 +1,4 @@
-# Stoud 3.9.0
+# Stoud 3.9.1
 
 A self-hosted web dashboard for managing 24/7 live streams to **YouTube Live**, **Twitch**, and custom RTMP destinations simultaneously. Built with Flask, FFmpeg, and `yt-dlp`, designed to run on **Render (Docker)** with **Supabase `stoud_*` tables** persistence and optional **Google OAuth 2.0 (`drive.readonly`)**.
 
@@ -16,8 +16,8 @@ Run [`supabase_schema.sql`](supabase_schema.sql) once in your Supabase **SQL Edi
 1. Fork or connect `pheonix14/stoud` on [Render Dashboard](https://dashboard.render.com).
 2. Create a **Blueprint** (`render.yaml`) or **Docker Web Service** pointing to `main`.
 3. In **Render -> Environment**, add your Supabase credentials (**required for persistence across deploys — never commit keys to Git**):
-   - `SUPABASE_URL` = `https://<your-project-ref>.supabase.co`
-   - `SUPABASE_KEY` = `<your-sb_secret-or-service-role-key>`
+   - `SUPABASE_URL` = `https://<your-project-ref>.supabase.co` *(already defaulted via tracked [`backupbase.py`](backupbase.py) for this project — override in env for your own project)*
+   - `SUPABASE_KEY` = `<your-sb_secret-or-service-role-key>` *(required in Render -> Environment; never commit keys/access tokens to `backupbase.py` or Git)*
    - (`SUPABASE_ENABLED=true` is already set by `Dockerfile` and auto-enables when both vars are set.)
 4. Open `/settings` — confirm the amber warning banner is gone and `Configuration storage` shows **Supabase synced**.
 5. Optional extra uptime: add a free external monitor (UptimeRobot or cron-job.org) hitting `https://<your-render-url>/api/health` every 5–10 minutes (Stoud also self-pings its own `/api/health` every 5 minutes while awake).

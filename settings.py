@@ -9,6 +9,11 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+try:
+    import backupbase as _backupbase
+except ImportError:
+    _backupbase = None
+
 CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.json")
 
 
@@ -20,8 +25,12 @@ class SettingsManager:
         self.lock = threading.RLock()
         self._backup_lock = threading.Lock()
         self._supabase_lock = threading.Lock()
-        self.supabase_url = (supabase_url if supabase_url is not None else os.environ.get("SUPABASE_URL", "")).strip().rstrip("/")
-        self.supabase_key = (supabase_key if supabase_key is not None else os.environ.get("SUPABASE_KEY", "")).strip()
+        fallback_url = (getattr(_backupbase, "SUPABASE_URL", "") or "") if _backupbase else ""
+        fallback_key = (getattr(_backupbase, "SUPABASE_KEY", "") or "") if _backupbase else ""
+        raw_url = supabase_url if supabase_url is not None else (os.environ.get("SUPABASE_URL", "").strip() or fallback_url)
+        raw_key = supabase_key if supabase_key is not None else (os.environ.get("SUPABASE_KEY", "").strip() or fallback_key)
+        self.supabase_url = raw_url.strip().rstrip("/")
+        self.supabase_key = raw_key.strip()
         if supabase_enabled is not None:
             enabled_value = supabase_enabled
         elif "SUPABASE_ENABLED" in os.environ:

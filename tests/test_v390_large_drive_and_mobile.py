@@ -61,15 +61,15 @@ class LargeDriveApiTests(unittest.TestCase):
 
 
 class ReleaseVersionAndMobilePortraitTests(unittest.TestCase):
-    def test_version_bumped_to_3_9_0_across_app_pages_and_readme(self):
+    def test_version_matches_app_version_across_pages_and_readme(self):
         import main
-        self.assertEqual(main.APP_VERSION, "3.9.0")
+        version = main.APP_VERSION
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-        self.assertIn("Stoud 3.9.0", readme)
+        self.assertIn(f"Stoud {version}", readme)
         self.assertNotIn("3.8.0", readme)
         for page in ("index.html", "scheduled.html", "playlists.html", "saved.html", "settings.html"):
             html = (REPO_ROOT / "pages" / page).read_text(encoding="utf-8")
-            self.assertIn("Stoud 3.9.0", html, f"Missing 3.9.0 in {page}")
+            self.assertIn(f"Stoud {version}", html, f"Missing {version} in {page}")
             self.assertNotIn("Stoud 3.5", html, f"Stale Stoud 3.5 in {page}")
             self.assertNotIn("3.8.0", html, f"Stale 3.8.0 in {page}")
 
