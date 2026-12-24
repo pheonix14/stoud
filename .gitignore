@@ -6,6 +6,7 @@ ffmpeg_temp.zip
 # Python caches
 __pycache__/
 *.pyc
+.pytest_cache/
 
 # Local Config
 config.json

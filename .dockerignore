@@ -1,0 +1,27 @@
+# Version control & editor metadata
+.git
+.gitignore
+.vscode/
+.idea/
+.DS_Store
+
+# Windows binaries & local artifacts
+ffmpeg.exe
+ffprobe.exe
+ffmpeg_temp.zip
+test_output.flv
+test_captures.py
+tests/
+
+# Python caches & virtual environments
+__pycache__/
+*.pyc
+.pytest_cache/
+venv/
+.env
+
+# Runtime data
+config.json
+logs/
+uploads/
+d.txt
