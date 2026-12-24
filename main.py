@@ -1,8 +1,10 @@
 import os
+import re
 import uuid
 import time
 import gc
-from flask import Flask, jsonify, redirect, request, render_template, send_from_directory
+import urllib.error
+from flask import Flask, Response, jsonify, redirect, request, render_template, send_from_directory, stream_with_context
 from werkzeug.utils import secure_filename
 import drive_source
 import google_oauth
@@ -96,6 +98,52 @@ def api_inspect_media():
         return response, 503 if e.retry_after else 502
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
+
+# 2b. Authenticated Google Drive Preview Proxy (uses backend OAuth, 0MB disk)
+@app.route('/api/media/drive-preview/<file_id>', methods=['GET'])
+def api_drive_preview(file_id):
+    if not file_id or not re.fullmatch(r"[A-Za-z0-9_-]+", file_id):
+        return jsonify({"success": False, "error": "Invalid Google Drive file ID."}), 400
+    drive_url = f"https://drive.google.com/file/d/{file_id}/view"
+    if drive_source.file_id(drive_url) != file_id:
+        return jsonify({"success": False, "error": "Invalid Google Drive file ID."}), 400
+
+    byte_range = request.headers.get("Range")
+    if byte_range and not re.fullmatch(r"bytes=\d*-\d*", byte_range.strip()):
+        return jsonify({"success": False, "error": "Invalid Range header."}), 416
+    byte_range = byte_range.strip() if byte_range else None
+
+    try:
+        upstream = drive_source.open_file(drive_url, byte_range)
+    except drive_source.DriveUnavailable as exc:
+        resp = jsonify({"success": False, "error": str(exc), "retry_after": exc.retry_after})
+        if exc.retry_after:
+            resp.headers["Retry-After"] = str(exc.retry_after)
+        return resp, 503 if exc.retry_after else 502
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        return jsonify({"success": False, "error": "Drive preview request failed."}), 416 if exc.code == 416 else 502
+    except OSError:
+        return jsonify({"success": False, "error": "Google Drive preview unavailable."}), 502
+
+    headers = {"X-Content-Type-Options": "nosniff", "Accept-Ranges": "bytes"}
+    for name in ("Content-Type", "Content-Length", "Content-Range"):
+        val = upstream.headers.get(name)
+        if val:
+            headers[name] = val
+
+    def generate():
+        try:
+            while True:
+                chunk = upstream.read(256 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            upstream.close()
+
+    return Response(stream_with_context(generate()), status=upstream.status, headers=headers, direct_passthrough=True)
+
 
 # 3. File Uploads (Protected for Render free disk)
 @app.route('/api/upload', methods=['POST'])
@@ -304,7 +352,10 @@ def sync_config():
 def api_update_settings():
     data = request.json or {}
     success = settings_mgr.update_settings(data)
-    return jsonify({"success": success})
+    if not success:
+        err = settings_mgr.supabase_last_error or "Failed to save settings."
+        return jsonify({"success": False, "error": err}), 500
+    return jsonify({"success": True})
 
 # 7. Schedule Endpoints
 @app.route('/api/schedules', methods=['GET'])
@@ -436,8 +487,10 @@ def api_google_oauth_status():
     return jsonify({
         "configured": google_oauth.is_configured(),
         "source": google_oauth.get_credentials_source(),
+        "supabase_enabled": settings_mgr.supabase_enabled,
         "client_id": creds.get("client_id", ""),
         "client_secret_configured": bool(creds.get("client_secret")),
+        "client_secret_hint": oauth.get("client_secret_hint", ""),
         "connected": bool(oauth.get("connected")),
         "email": oauth.get("email", ""),
         "redirect_uri": google_oauth.resolve_redirect_uri(request.url_root),
@@ -457,6 +510,7 @@ def api_google_oauth_save_credentials():
     return jsonify({
         "success": ok,
         "configured": google_oauth.is_configured(),
+        "supabase_enabled": settings_mgr.supabase_enabled,
         "gcloud_table_error": settings_mgr.gcloud_table_error,
     })
 

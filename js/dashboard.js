@@ -75,10 +75,26 @@ function updatePreviewPlayer(url, title) {
                     allowfullscreen style="border: none;"></iframe>
         `;
     } else if (gdId) {
-        container.innerHTML = `
-            <iframe src="https://drive.google.com/file/d/${gdId}/preview" width="100%" height="100%" 
-                    frameborder="0" allow="autoplay" allowfullscreen style="border: none;"></iframe>
-        `;
+        const previewUrl = `/api/media/drive-preview/${encodeURIComponent(gdId)}`;
+        container.innerHTML = "";
+        const video = document.createElement("video");
+        video.style.width = "100%";
+        video.style.height = "100%";
+        video.style.objectFit = "contain";
+        video.controls = true;
+        video.autoplay = true;
+        video.muted = true;
+        video.preload = "metadata";
+        video.src = previewUrl;
+        video.addEventListener("error", () => {
+            container.innerHTML = `
+                <div style="color: var(--text-secondary); text-align: center; padding: 1rem;">
+                    <div style="font-weight:600; margin-bottom: 0.4rem; color: #fff;">Preview Unavailable</div>
+                    <div style="font-size:0.82rem;">Check Google OAuth in Settings or video format (MP4/H.264 previews best). Server stream logs show live broadcast status.</div>
+                </div>
+            `;
+        });
+        container.appendChild(video);
     } else if (url.endsWith(".mp4") || url.endsWith(".webm") || url.endsWith(".mkv") || url.includes("/uploads/")) {
         container.innerHTML = `
             <video width="100%" height="100%" controls autoplay muted src="${escapeHtml(url)}" style="object-fit: contain;"></video>

@@ -6,6 +6,7 @@ function escapeHtml(value) {
     }[char]));
 }
 let destinationsList = [];
+let supabaseEnabledOnServer = false;
 
 function showToast(message, type = "success") {
     const container = document.getElementById("toast-container");
@@ -64,13 +65,29 @@ async function loadConfig() {
         if (!response.ok) throw new Error(`Configuration request failed (${response.status}).`);
         const config = await response.json();
         const storage = config.storage_status || {};
+        supabaseEnabledOnServer = storage.supabase_enabled === true;
+        const missingEnv = [];
+        if (!storage.supabase_url_set) missingEnv.push("SUPABASE_URL");
+        if (!storage.supabase_key_set) missingEnv.push("SUPABASE_KEY");
+        const warningBanner = document.getElementById("supabase-env-warning");
+        if (warningBanner) {
+            if (!supabaseEnabledOnServer) {
+                const detail = missingEnv.length
+                    ? `Missing Render environment variable(s): ${missingEnv.join(", ")}.`
+                    : "SUPABASE_ENABLED is false.";
+                warningBanner.textContent = `Supabase is NOT active on this server. ${detail} Settings are only saved on temporary Render disk and will reset on restart/redeploy. Add them in Render -> Environment, then redeploy.`;
+                warningBanner.style.display = "block";
+            } else {
+                warningBanner.style.display = "none";
+            }
+        }
         const storageStatus = document.getElementById("storage-status");
         if (storageStatus) {
             storageStatus.textContent = storage.supabase_enabled
                 ? (storage.supabase_last_error || (storage.supabase_last_sync
                     ? `Supabase synced ${new Date(storage.supabase_last_sync * 1000).toLocaleString()}`
                     : "Supabase is waiting for its first sync."))
-                : "Local storage only. Supabase is not enabled on this server.";
+                : "Local storage only. Supabase is NOT active on this server (set SUPABASE_URL & SUPABASE_KEY in Render Environment).";
         }
         
         const s = config.settings || {};
@@ -103,7 +120,8 @@ async function loadConfig() {
         document.getElementById("git-branch").value = gh.branch || "main";
         document.getElementById("git-path").value = gh.path || "stoud-config.json";
         document.getElementById("git-token").value = "";
-        document.getElementById("git-token").placeholder = gh.token_configured ? "Saved on server" : "GitHub token";
+        const ghHint = gh.token_hint ? ` (${gh.token_hint})` : "";
+        document.getElementById("git-token").placeholder = gh.token_configured ? `Saved${ghHint} — leave blank to keep` : "GitHub token";
         
         toggleGitFields();
         
@@ -133,7 +151,12 @@ function renderDestinations() {
     destinationsList.forEach((d, index) => {
         const isTwitch = (d.name || "").toLowerCase().includes("twitch");
         const urlPlaceholder = isTwitch ? "rtmp://live.twitch.tv/app (auto)" : "rtmp://...";
-        const keyPlaceholder = d.stream_key_configured ? "Saved on server" : "Stream key";
+        const keyHint = d.stream_key_hint ? ` (${escapeHtml(d.stream_key_hint)})` : "";
+        const keyPlaceholder = d.stream_key_configured ? `Saved${keyHint} — leave blank to keep` : "Paste stream key";
+        const badgeColor = supabaseEnabledOnServer ? "#34d399" : "#fbbf24";
+        const badgeText = supabaseEnabledOnServer
+            ? `Saved in Supabase${keyHint}`
+            : `Saved locally only${keyHint}`;
         const tr = document.createElement("tr");
         tr.innerHTML = `
             <td>
@@ -143,8 +166,8 @@ function renderDestinations() {
                 <input type="text" class="form-control d-url" style="padding: 0.4rem 0.8rem; font-size: 0.85rem; font-family: var(--font-mono)" placeholder="${urlPlaceholder}" value="${escapeHtml(d.rtmp_url)}">
             </td>
             <td>
-                <input type="password" class="form-control d-key" autocomplete="new-password" style="padding: 0.4rem 0.8rem; font-size: 0.85rem; font-family: var(--font-mono)" placeholder="${keyPlaceholder}" value="">
-                ${d.stream_key_configured ? '<div style="font-size:0.7rem;color:#34d399;margin-top:0.2rem;">Saved</div>' : ''}
+                <input type="text" class="form-control d-key" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" style="padding: 0.4rem 0.8rem; font-size: 0.85rem; font-family: var(--font-mono)" placeholder="${keyPlaceholder}" value="">
+                ${d.stream_key_configured ? `<div style="font-size:0.72rem;color:${badgeColor};margin-top:0.2rem;">${badgeText}</div>` : ''}
             </td>
             <td style="text-align: center; vertical-align: middle;">
                 <div style="display: flex; gap: 0.75rem; align-items: center; justify-content: center;">
@@ -329,7 +352,11 @@ async function saveAllSettings() {
         });
         const data = await response.json();
         if (response.ok && data.success) {
-            showToast("Settings updated successfully!");
+            if (supabaseEnabledOnServer) {
+                showToast("Settings saved to Supabase!");
+            } else {
+                showToast("Saved locally only — set SUPABASE_URL & SUPABASE_KEY in Render Environment.", "warning");
+            }
             loadConfig();
         } else {
             showToast(data.error || "Failed to save settings.", "danger");
@@ -396,10 +423,16 @@ async function loadGoogleOAuthStatus() {
         }
         if (clientSecretInput) {
             clientSecretInput.value = "";
-            clientSecretInput.placeholder = data.client_secret_configured ? "Saved on server" : "GOCSPX-...";
+            const secHint = data.client_secret_hint ? ` (${data.client_secret_hint})` : "";
+            clientSecretInput.placeholder = data.client_secret_configured ? `Saved${secHint} — leave blank to keep` : "GOCSPX-...";
         }
         if (secretSavedBadge) {
+            const secHint = data.client_secret_hint ? ` (${data.client_secret_hint})` : "";
             secretSavedBadge.style.display = data.client_secret_configured ? "block" : "none";
+            secretSavedBadge.style.color = data.supabase_enabled ? "#34d399" : "#fbbf24";
+            secretSavedBadge.textContent = data.supabase_enabled
+                ? `Saved in Supabase stoud_gcloud${secHint}`
+                : `Saved locally only${secHint} — set SUPABASE_URL & SUPABASE_KEY on Render`;
         }
         if (tableErrEl) {
             if (data.gcloud_table_error) {
@@ -415,17 +448,19 @@ async function loadGoogleOAuthStatus() {
             if (connectBtn) connectBtn.style.display = "none";
             if (disconnectBtn) disconnectBtn.style.display = "none";
         } else if (data.connected) {
+            const srcLabel = data.source || (data.supabase_enabled ? "stoud_gcloud" : "local");
             statusEl.textContent = data.email
-                ? `Connected to Google Drive as ${data.email} (credentials: ${data.source || "stoud_gcloud"}).`
-                : `Connected to Google Drive (credentials: ${data.source || "stoud_gcloud"}).`;
-            statusEl.style.color = "#34d399";
+                ? `Connected to Google Drive as ${data.email} (storage: ${srcLabel}).`
+                : `Connected to Google Drive (storage: ${srcLabel}).`;
+            statusEl.style.color = data.supabase_enabled ? "#34d399" : "#fbbf24";
             if (connectBtn) {
                 connectBtn.textContent = "Reconnect Google Drive";
                 connectBtn.style.display = "inline-flex";
             }
             if (disconnectBtn) disconnectBtn.style.display = "inline-flex";
         } else {
-            statusEl.textContent = `Ready to connect (source: ${data.source || "stoud_gcloud"}). Click Connect Google Drive to sign in.`;
+            const srcLabel = data.source || (data.supabase_enabled ? "stoud_gcloud" : "local");
+            statusEl.textContent = `Ready to connect (storage: ${srcLabel}). Click Connect Google Drive to sign in.`;
             statusEl.style.color = "var(--text-secondary)";
             if (connectBtn) {
                 connectBtn.textContent = "Connect Google Drive";
@@ -453,7 +488,13 @@ async function saveGoogleOAuthCredentials() {
         });
         const data = await response.json();
         if (response.ok && data.success) {
-            showToast(data.gcloud_table_error ? "Saved locally (create stoud_gcloud table in Supabase to sync)." : "Google OAuth credentials saved to stoud_gcloud!");
+            if (!data.supabase_enabled) {
+                showToast("Saved locally only — set SUPABASE_URL & SUPABASE_KEY in Render Environment to persist in stoud_gcloud.", "warning");
+            } else if (data.gcloud_table_error) {
+                showToast("Saved locally (check stoud_gcloud table error).", "warning");
+            } else {
+                showToast("Google OAuth credentials saved to stoud_gcloud!");
+            }
             loadGoogleOAuthStatus();
         } else {
             showToast(data.error || "Failed to save Google OAuth credentials.", "danger");

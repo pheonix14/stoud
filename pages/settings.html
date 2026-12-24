@@ -67,6 +67,8 @@
             </div>
         </div>
 
+        <div id="supabase-env-warning" role="alert" style="display: none; margin-bottom: 1.25rem; padding: 0.9rem 1.1rem; border-radius: 10px; background: rgba(245, 158, 11, 0.14); border: 1px solid rgba(245, 158, 11, 0.5); color: #fde68a; font-size: 0.88rem; line-height: 1.45;"></div>
+
         <!-- FFmpeg Status Card -->
         <div class="card">
             <div class="card-title">System Dependency Status</div>
@@ -236,8 +238,8 @@
                 </div>
                 <div class="form-group">
                     <label for="google-client-secret">Google Client Secret</label>
-                    <input type="password" id="google-client-secret" class="form-control" autocomplete="new-password" placeholder="GOCSPX-...">
-                    <div id="google-client-secret-saved" style="display: none; font-size: 0.7rem; color: #34d399; margin-top: 0.2rem;">Saved</div>
+                    <input type="text" id="google-client-secret" class="form-control" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" style="font-family: var(--font-mono);" placeholder="GOCSPX-...">
+                    <div id="google-client-secret-saved" style="display: none; font-size: 0.72rem; color: #34d399; margin-top: 0.2rem;">Saved</div>
                 </div>
             </div>
             <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
@@ -284,7 +286,7 @@
                         </div>
                         <div class="form-group">
                             <label for="git-token">GitHub Personal Access Token (PAT)</label>
-                            <input type="password" id="git-token" class="form-control" placeholder="ghp_...">
+                            <input type="text" id="git-token" class="form-control" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" style="font-family: var(--font-mono);" placeholder="ghp_...">
                         </div>
                     </div>
                 </div>

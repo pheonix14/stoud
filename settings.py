@@ -160,26 +160,45 @@ class SettingsManager:
             print(f"Error writing config.json: {exc}")
             return False
 
+    @staticmethod
+    def _secret_hint(value):
+        text = (value or "").strip()
+        if not text:
+            return ""
+        if len(text) <= 8:
+            return "••••"
+        return f"••••{text[-4:]}"
+
     def get_config(self, include_secrets=False):
         with self.lock:
             snapshot = copy.deepcopy(self.config)
             snapshot["storage_status"] = {
                 "supabase_enabled": self.supabase_enabled,
+                "supabase_url_set": bool(self.supabase_url),
+                "supabase_key_set": bool(self.supabase_key),
                 "supabase_last_sync": self.supabase_last_sync,
                 "supabase_last_error": self.supabase_last_error,
             }
+            gcloud_secret = self._gcloud_row.get("client_secret", "")
+            gcloud_refresh = self._gcloud_row.get("refresh_token", "")
         if include_secrets:
             return snapshot
         github = snapshot.get("settings", {}).get("github_backup", {})
-        github["token_configured"] = bool(github.get("token"))
+        raw_gh_token = github.get("token", "")
+        github["token_configured"] = bool(raw_gh_token)
+        github["token_hint"] = self._secret_hint(raw_gh_token)
         github["token"] = ""
         oauth = snapshot.get("settings", {}).get("google_oauth", {})
-        oauth["connected"] = bool(oauth.get("refresh_token") or self._gcloud_row.get("refresh_token"))
-        oauth["client_secret_configured"] = bool(oauth.get("client_secret") or self._gcloud_row.get("client_secret"))
+        raw_client_secret = oauth.get("client_secret") or gcloud_secret
+        oauth["connected"] = bool(oauth.get("refresh_token") or gcloud_refresh)
+        oauth["client_secret_configured"] = bool(raw_client_secret)
+        oauth["client_secret_hint"] = self._secret_hint(raw_client_secret)
         oauth["client_secret"] = ""
         oauth["refresh_token"] = ""
         for destination in snapshot.get("settings", {}).get("destinations", []):
-            destination["stream_key_configured"] = bool(destination.get("stream_key"))
+            raw_key = destination.get("stream_key", "")
+            destination["stream_key_configured"] = bool(raw_key)
+            destination["stream_key_hint"] = self._secret_hint(raw_key)
             destination["stream_key"] = ""
         return snapshot
 
@@ -574,25 +593,35 @@ class SettingsManager:
         with self.lock:
             oauth = self.config.get("settings", {}).get("google_oauth", {})
             g = self._gcloud_row
-            from_table = bool((g.get("client_id") or "").strip() and (g.get("client_secret") or "").strip())
+            from_table = bool(self.supabase_enabled and (g.get("client_id") or "").strip() and (g.get("client_secret") or "").strip())
             return {
                 "client_id": (g.get("client_id") or oauth.get("client_id") or "").strip(),
                 "client_secret": (g.get("client_secret") or oauth.get("client_secret") or "").strip(),
                 "redirect_uri": (g.get("redirect_uri") or oauth.get("redirect_uri") or "").strip(),
-                "source": "stoud_gcloud" if from_table else "config",
+                "source": "stoud_gcloud" if from_table else "local",
             }
 
     def save_google_oauth_credentials(self, client_id, client_secret="", redirect_uri=""):
         with self.lock:
             oauth = self.config.setdefault("settings", {}).setdefault("google_oauth", {})
+            g = self._gcloud_row
             oauth["client_id"] = (client_id or "").strip()
             if (client_secret or "").strip():
                 oauth["client_secret"] = client_secret.strip()
-            oauth["redirect_uri"] = (redirect_uri or "").strip()
+            elif not oauth.get("client_secret") and g.get("client_secret"):
+                oauth["client_secret"] = g["client_secret"]
+            if (redirect_uri or "").strip():
+                oauth["redirect_uri"] = redirect_uri.strip()
+            elif not oauth.get("redirect_uri") and g.get("redirect_uri"):
+                oauth["redirect_uri"] = g["redirect_uri"]
+            if not oauth.get("refresh_token") and g.get("refresh_token"):
+                oauth["refresh_token"] = g["refresh_token"]
+            if not oauth.get("email") and g.get("email"):
+                oauth["email"] = g["email"]
             self._gcloud_row.update({
                 "client_id": oauth["client_id"],
                 "client_secret": oauth.get("client_secret", ""),
-                "redirect_uri": oauth["redirect_uri"],
+                "redirect_uri": oauth.get("redirect_uri", ""),
                 "refresh_token": oauth.get("refresh_token", ""),
                 "email": oauth.get("email", ""),
             })
