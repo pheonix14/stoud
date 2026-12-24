@@ -15,7 +15,7 @@ google_oauth.set_credentials_provider(settings_mgr.get_google_gcloud_credentials
 drive_source.set_auth_provider(
     lambda: google_oauth.get_valid_access_token(settings_mgr.get_google_oauth_refresh_token)
 )
-APP_VERSION = "3.7.01"
+APP_VERSION = "3.8.0"
 
 UPLOAD_FOLDER = os.path.join(os.getcwd(), 'uploads')
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)

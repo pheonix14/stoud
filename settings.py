@@ -218,21 +218,49 @@ class SettingsManager:
             return response.read()
 
     def _write_supabase_snapshot(self, config_snapshot):
+        """Persist streaming links/destinations to stoud_live and app config to stoud_config."""
         if not self.supabase_enabled:
             return True
         snapshot = copy.deepcopy(config_snapshot)
-        snapshot["active_stream"] = self._idle_stream()
-        body = json.dumps(snapshot, indent=2).encode("utf-8")
+        idle_stream = self._idle_stream()
+        settings_copy = dict(snapshot.get("settings") or {})
+        destinations = settings_copy.pop("destinations", [])
+        settings_copy.pop("google_oauth", None)
+        saved_videos = snapshot.get("saved_videos") if isinstance(snapshot.get("saved_videos"), list) else []
+        schedules = snapshot.get("schedules") if isinstance(snapshot.get("schedules"), list) else []
+        playlists = snapshot.get("playlists") if isinstance(snapshot.get("playlists"), list) else []
+        queue = snapshot.get("queue") if isinstance(snapshot.get("queue"), list) else []
+        now_iso = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        headers = {
+            "Content-Type": "application/json",
+            "Prefer": "resolution=merge-duplicates,return=minimal",
+        }
         try:
-            self._supabase_request(
+            self._supabase_rest_request(
                 "POST",
-                "/object/stoud_config/stoud_config.json",
-                body=body,
-                headers={
-                    "Content-Type": "application/json",
-                    "x-upsert": "true",
-                    "cache-control": "no-cache",
-                },
+                "/stoud_live?on_conflict=id",
+                body=json.dumps({
+                    "id": "default",
+                    "destinations": destinations,
+                    "saved_videos": saved_videos,
+                    "active_stream": idle_stream,
+                    "updated_at": now_iso,
+                }).encode("utf-8"),
+                headers=headers,
+            )
+            self._supabase_rest_request(
+                "POST",
+                "/stoud_config?on_conflict=id",
+                body=json.dumps({
+                    "id": "default",
+                    "settings": settings_copy,
+                    "schedules": schedules,
+                    "playlists": playlists,
+                    "queue": queue,
+                    "active_stream": idle_stream,
+                    "updated_at": now_iso,
+                }).encode("utf-8"),
+                headers=headers,
             )
             with self.lock:
                 self.supabase_last_sync = int(time.time())
@@ -246,37 +274,51 @@ class SettingsManager:
             return False
 
     def sync_from_supabase(self, seed_if_missing=False):
-        """Load the private config object, or seed it from the local config on first boot."""
+        """Load state from stoud_live, stoud_config, and stoud_gcloud tables only."""
         if not self.supabase_enabled:
             return False
         with self._supabase_lock:
             try:
-                try:
-                    raw_config = self._supabase_request(
-                        "GET",
-                        "/object/authenticated/stoud_config/stoud_config.json",
-                    )
-                except urllib.error.HTTPError as exc:
-                    error_body = exc.read().decode("utf-8", errors="replace").lower()
-                    if exc.code == 404 or (exc.code == 400 and "not found" in error_body):
-                        if not seed_if_missing:
-                            with self.lock:
-                                self.supabase_last_error = "Supabase config object is missing."
-                            return False
-                        with self.lock:
-                            initial_config = copy.deepcopy(self.config)
-                        return self._write_supabase_snapshot(initial_config)
-                    raise
+                live_rows = self._supabase_rest_request(
+                    "GET",
+                    "/stoud_live?id=eq.default&select=id,destinations,saved_videos,active_stream",
+                )
+                cfg_rows = self._supabase_rest_request(
+                    "GET",
+                    "/stoud_config?id=eq.default&select=id,settings,schedules,playlists,queue,active_stream",
+                )
+                live_row = live_rows[0] if isinstance(live_rows, list) and live_rows else None
+                cfg_row = cfg_rows[0] if isinstance(cfg_rows, list) and cfg_rows else None
 
-                remote_config = json.loads(raw_config.decode("utf-8"))
-                if not isinstance(remote_config, dict):
-                    raise ValueError("Supabase config object must contain a JSON object.")
-                remote_config = self._normalize_config(remote_config)
-                remote_config["active_stream"] = self._idle_stream()
+                if not live_row and not cfg_row:
+                    if not seed_if_missing:
+                        with self.lock:
+                            self.supabase_last_error = "Supabase stoud tables have no rows yet."
+                        return False
+                    with self.lock:
+                        initial_config = copy.deepcopy(self.config)
+                    return self._write_supabase_snapshot(initial_config)
+
+                merged_settings = dict((cfg_row or {}).get("settings") or {})
+                if live_row and isinstance(live_row.get("destinations"), list) and live_row["destinations"]:
+                    merged_settings["destinations"] = live_row["destinations"]
+                with self.lock:
+                    existing_oauth = copy.deepcopy(self.config.get("settings", {}).get("google_oauth", {}))
+                if existing_oauth:
+                    merged_settings["google_oauth"] = existing_oauth
+
+                remote_config = self._normalize_config({
+                    "settings": merged_settings,
+                    "schedules": (cfg_row or {}).get("schedules") or [],
+                    "playlists": (cfg_row or {}).get("playlists") or [],
+                    "queue": (cfg_row or {}).get("queue") or [],
+                    "saved_videos": (live_row or {}).get("saved_videos") or [],
+                    "active_stream": self._idle_stream(),
+                })
                 with self.lock:
                     self.config = remote_config
                     if not self._write_local(copy.deepcopy(remote_config)):
-                        self.supabase_last_error = "Supabase config loaded but local cache save failed."
+                        self.supabase_last_error = "Supabase tables loaded but local cache save failed."
                         return False
                     self.supabase_last_sync = int(time.time())
                     self.supabase_last_error = ""

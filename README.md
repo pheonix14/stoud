@@ -1,19 +1,24 @@
-# Stoud 3.7.01
+# Stoud 3.8.0
 
-A self-hosted web dashboard for managing 24/7 live streams to **YouTube Live**, **Twitch**, and custom RTMP destinations simultaneously. Built with Flask, FFmpeg, and `yt-dlp`, designed to run on **Render (Docker)** with **Supabase** persistence and optional **Google OAuth 2.0 (`drive.readonly`)**.
+A self-hosted web dashboard for managing 24/7 live streams to **YouTube Live**, **Twitch**, and custom RTMP destinations simultaneously. Built with Flask, FFmpeg, and `yt-dlp`, designed to run on **Render (Docker)** with **Supabase `stoud_*` tables** persistence and optional **Google OAuth 2.0 (`drive.readonly`)**.
 
 ---
 
 ## Quick Setup Guide (Render + Supabase)
 
-### 1. Deploy on Render (No `.env` File Needed)
+### 1. Create the Supabase Tables (`stoud_*` only)
+Run [`supabase_schema.sql`](supabase_schema.sql) once in your Supabase **SQL Editor**. Stoud uses **only** these three isolated tables (with RLS enabled and zero public policies):
+- **`public.stoud_live`** — streaming destinations/keys (YouTube Live, Twitch, custom RTMP), saved video/live links, and live stream metadata.
+- **`public.stoud_config`** — general settings, schedules, playlists, and queue.
+- **`public.stoud_gcloud`** — optional Google OAuth 2.0 credentials (`client_id`, `client_secret`, `redirect_uri`, `refresh_token`, `email`).
+
+### 2. Deploy on Render (No `.env` File Needed)
 1. Fork or connect `pheonix14/stoud` on [Render](https://dashboard.render.com).
 2. Create a **Blueprint** (`render.yaml`) or **Docker Web Service** pointing to `main`.
 3. In Render -> **Environment**, add your Supabase credentials (**never commit keys to Git**):
    - `SUPABASE_URL` = `https://<your-project-ref>.supabase.co`
    - `SUPABASE_KEY` = `<your-sb_secret-or-service-role-key>`
    - (`SUPABASE_ENABLED=true` is already set by `Dockerfile` and auto-enables when both vars are set.)
-4. In Supabase **Storage**, create a **private** bucket named `stoud_config`. Stoud stores destinations (YouTube, Twitch, custom), stream keys, schedules, playlists, and saved videos in `stoud_config/stoud_config.json`.
 
 ---
 
@@ -81,7 +86,8 @@ For reliable 24/7 playback with zero Google/YouTube restrictions, direct `https:
 
 ## Architecture
 - `main.py` — Flask REST API, health check (`/api/health`), Google OAuth routes, and Gunicorn entry point.
-- `settings.py` — Thread-safe config persistence (`stoud_config/stoud_config.json` in Supabase Storage + `public.stoud_gcloud` table for Google OAuth).
+- `settings.py` — Thread-safe persistence across `public.stoud_live`, `public.stoud_config`, and `public.stoud_gcloud` in Supabase.
+- `supabase_schema.sql` — Full SQL migration for all three `stoud_*` tables.
 - `google_oauth.py` — Stdlib OAuth 2.0 helper (`drive.readonly`), CSRF state, and access-token cache.
 - `drive_source.py` / `drive_stream.py` — Range-based Google Drive streaming with optional OAuth Bearer auth and 429 cooldowns.
 - `player.py` — FFmpeg subprocess manager, continuous RTMP relay, optional `download_first` YouTube mode, and short terminal logs.
