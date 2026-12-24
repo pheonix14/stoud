@@ -391,6 +391,8 @@ class SettingsManager:
                 }
                 for destination in incoming_destinations:
                     destination.pop("stream_key_configured", None)
+                    if not (destination.get("rtmp_url") or "").strip() and "twitch" in (destination.get("name") or "").lower():
+                        destination["rtmp_url"] = "rtmp://live.twitch.tv/app"
                     previous = previous_destinations.get(destination.get("id"), {})
                     if not destination.get("stream_key"):
                         destination["stream_key"] = previous.get("stream_key", "")

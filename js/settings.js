@@ -131,16 +131,20 @@ function renderDestinations() {
     }
     
     destinationsList.forEach((d, index) => {
+        const isTwitch = (d.name || "").toLowerCase().includes("twitch");
+        const urlPlaceholder = isTwitch ? "rtmp://live.twitch.tv/app (auto)" : "rtmp://...";
+        const keyPlaceholder = d.stream_key_configured ? "Saved on server" : "Stream key";
         const tr = document.createElement("tr");
         tr.innerHTML = `
             <td>
                 <input type="text" class="form-control d-name" style="padding: 0.4rem 0.8rem; font-size: 0.85rem;" placeholder="e.g. YouTube" value="${escapeHtml(d.name)}">
             </td>
             <td>
-                <input type="text" class="form-control d-url" style="padding: 0.4rem 0.8rem; font-size: 0.85rem; font-family: var(--font-mono)" placeholder="rtmp://..." value="${escapeHtml(d.rtmp_url)}">
+                <input type="text" class="form-control d-url" style="padding: 0.4rem 0.8rem; font-size: 0.85rem; font-family: var(--font-mono)" placeholder="${urlPlaceholder}" value="${escapeHtml(d.rtmp_url)}">
             </td>
             <td>
-                <input type="password" class="form-control d-key" style="padding: 0.4rem 0.8rem; font-size: 0.85rem; font-family: var(--font-mono)" placeholder="${d.stream_key_configured ? "Saved on server" : "Stream key"}" value="">
+                <input type="password" class="form-control d-key" style="padding: 0.4rem 0.8rem; font-size: 0.85rem; font-family: var(--font-mono)" placeholder="${keyPlaceholder}" value="">
+                ${d.stream_key_configured ? '<div style="font-size:0.7rem;color:#34d399;margin-top:0.2rem;">Saved</div>' : ''}
             </td>
             <td style="text-align: center; vertical-align: middle;">
                 <div style="display: flex; gap: 0.75rem; align-items: center; justify-content: center;">
@@ -199,8 +203,13 @@ function syncDestinationsFromDOM() {
         const enabledInput = tr.querySelector(".d-enabled");
         
         if (nameInput && destinationsList[index]) {
-            destinationsList[index].name = nameInput.value.trim();
-            destinationsList[index].rtmp_url = urlInput.value.trim();
+            const nameVal = nameInput.value.trim();
+            let urlVal = urlInput.value.trim();
+            if (!urlVal && nameVal.toLowerCase().includes("twitch")) {
+                urlVal = "rtmp://live.twitch.tv/app";
+            }
+            destinationsList[index].name = nameVal;
+            destinationsList[index].rtmp_url = urlVal;
             destinationsList[index].stream_key = keyInput.value.trim();
             destinationsList[index].enabled = enabledInput.checked;
         }
