@@ -1,4 +1,4 @@
-# Stoud 3.7.0
+# Stoud 3.7.01
 
 Stoud manages YouTube and Twitch broadcasts from a Render web service.
 

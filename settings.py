@@ -22,7 +22,12 @@ class SettingsManager:
         self._supabase_lock = threading.Lock()
         self.supabase_url = (supabase_url if supabase_url is not None else os.environ.get("SUPABASE_URL", "")).strip().rstrip("/")
         self.supabase_key = (supabase_key if supabase_key is not None else os.environ.get("SUPABASE_KEY", "")).strip()
-        enabled_value = supabase_enabled if supabase_enabled is not None else os.environ.get("SUPABASE_ENABLED", "false")
+        if supabase_enabled is not None:
+            enabled_value = supabase_enabled
+        elif "SUPABASE_ENABLED" in os.environ:
+            enabled_value = os.environ.get("SUPABASE_ENABLED", "")
+        else:
+            enabled_value = "true" if (self.supabase_url and self.supabase_key) else "false"
         self.supabase_enabled = str(enabled_value).lower() in {"1", "true", "yes", "on"} and bool(self.supabase_url and self.supabase_key)
         self.supabase_last_sync = None
         self.supabase_last_error = ""

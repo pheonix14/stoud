@@ -84,11 +84,40 @@ class TestDockerDeployAndServer(unittest.TestCase):
         self.assertIn("0.0.0.0:${PORT:-5000}", dockerfile)
         self.assertIn("--workers 1", dockerfile)
         self.assertIn("main:app", dockerfile)
+        self.assertIn("ENV SUPABASE_ENABLED=true", dockerfile)
+        self.assertNotIn("sb_secret_", dockerfile)
+        self.assertNotIn("sbp_", dockerfile)
 
         self.assertTrue(dockerignore_path.exists(), ".dockerignore must exist to exclude Windows binaries and caches")
         dockerignore = dockerignore_path.read_text(encoding="utf-8")
         for pattern in ("ffmpeg.exe", "ffprobe.exe", ".git", "logs/", "uploads/"):
             self.assertIn(pattern, dockerignore)
+
+    def test_supabase_auto_enables_from_runtime_env_without_dotenv(self):
+        import tempfile
+        if str(REPO_ROOT) not in sys.path:
+            sys.path.insert(0, str(REPO_ROOT))
+        from settings import SettingsManager
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg = os.path.join(tmpdir, "config.json")
+            env_auto = {
+                "SUPABASE_URL": "https://example.supabase.co",
+                "SUPABASE_KEY": "sb_secret_test",
+            }
+            with patch.dict(os.environ, env_auto, clear=False), patch.object(SettingsManager, "sync_from_supabase", return_value=False):
+                os.environ.pop("SUPABASE_ENABLED", None)
+                mgr = SettingsManager(filepath=cfg)
+                self.assertTrue(mgr.supabase_enabled)
+
+            env_off = {
+                "SUPABASE_URL": "https://example.supabase.co",
+                "SUPABASE_KEY": "sb_secret_test",
+                "SUPABASE_ENABLED": "false",
+            }
+            with patch.dict(os.environ, env_off, clear=False):
+                mgr_off = SettingsManager(filepath=cfg)
+                self.assertFalse(mgr_off.supabase_enabled)
 
     def test_youtube_playlist_start_stream_sets_keep_rtmp_alive(self):
         """Starting a multi-item YouTube playlist must not raise NameError on final_queue."""

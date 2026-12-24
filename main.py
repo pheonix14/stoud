@@ -9,7 +9,7 @@ import runner
 
 app = Flask(__name__, template_folder='pages')
 settings_mgr = runner.settings_mgr
-APP_VERSION = "3.7.0"
+APP_VERSION = "3.7.01"
 
 UPLOAD_FOLDER = os.path.join(os.getcwd(), 'uploads')
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)

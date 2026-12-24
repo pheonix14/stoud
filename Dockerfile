@@ -25,11 +25,12 @@ COPY . .
 # Expose default port
 EXPOSE 5000
 
-# Configure environment for Render free tier limits
+# Configure environment for Render free tier limits (pass SUPABASE_URL and SUPABASE_KEY via runtime env, never .env or image layers)
 ENV PYTHONUNBUFFERED=1
 ENV MALLOC_ARENA_MAX=2
 ENV STOUD_RAM_LIMIT_MB=450
 ENV STOUD_SHARD_DURATION=1800
+ENV SUPABASE_ENABLED=true
 
 # Health check
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
