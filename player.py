@@ -611,7 +611,7 @@ def build_ffmpeg_cmd(ffmpeg_exe, video_input, audio_input, destinations, quality
     if budget_mode:
         cmd.extend([
             "-threads", "1",
-            "-probesize", "10000000",       # 10MB probe limit (supports 13-50GB MP4/MKV moov atoms)
+            "-probesize", "32000000",       # 32MB probe limit (supports very large 50-100GB+ MP4/MKV moov atoms)
             "-analyzeduration", "10000000",  # 10s analyze limit
         ])
     
@@ -619,7 +619,7 @@ def build_ffmpeg_cmd(ffmpeg_exe, video_input, audio_input, destinations, quality
     is_http_input = video_input.startswith("http://") or video_input.startswith("https://")
     if is_http_input:
         cmd.extend([
-            "-rw_timeout", "15000000",       # 15s socket read/write timeout
+            "-rw_timeout", "30000000",       # 30s socket read/write timeout (allows mid-stream Drive auto-resume)
             "-reconnect", "1",
             "-reconnect_streamed", "1",
             "-reconnect_delay_max", "30",

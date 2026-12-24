@@ -8,7 +8,7 @@ import time
 import urllib.error
 import drive_source
 
-_MAX_STREAM_RETRIES = 5
+_MAX_STREAM_RETRIES = 8
 
 
 def _parse_start_and_end(byte_range):
@@ -139,7 +139,7 @@ class DriveStream:
                         return
                     resume_range = f"bytes={current_pos}-{expected_end}" if end_offset is not None else f"bytes={current_pos}-"
                     stream.on_error(f"Google Drive stream interrupted at {current_pos // (1024 * 1024)}MB; resuming ({retries}/{_MAX_STREAM_RETRIES})...")
-                    time.sleep(min(10, retries))
+                    time.sleep(min(8, retries))
                     try:
                         upstream = drive_source.open_file(url, resume_range)
                     except drive_source.DriveUnavailable as exc:

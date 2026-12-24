@@ -50,7 +50,7 @@ def _api_meta_url(url):
     ident = file_id(url)
     if not ident:
         raise DriveUnavailable("Invalid Google Drive file link.")
-    params = {"fields": "name,size,mimeType"}
+    params = {"fields": "name,size,mimeType", "supportsAllDrives": "true"}
     resource_key = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("resourcekey")
     if resource_key:
         params["resourceKey"] = resource_key[0]
@@ -61,7 +61,7 @@ def _api_media_url(url):
     ident = file_id(url)
     if not ident:
         raise DriveUnavailable("Invalid Google Drive file link.")
-    params = {"alt": "media"}
+    params = {"alt": "media", "supportsAllDrives": "true"}
     resource_key = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("resourcekey")
     if resource_key:
         params["resourceKey"] = resource_key[0]

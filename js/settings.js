@@ -159,20 +159,20 @@ function renderDestinations() {
             : `Saved locally only${keyHint}`;
         const tr = document.createElement("tr");
         tr.innerHTML = `
-            <td>
+            <td data-label="Platform">
                 <input type="text" class="form-control d-name" style="padding: 0.4rem 0.8rem; font-size: 0.85rem;" placeholder="e.g. YouTube" value="${escapeHtml(d.name)}">
             </td>
-            <td>
+            <td data-label="RTMP Ingest URL">
                 <input type="text" class="form-control d-url" style="padding: 0.4rem 0.8rem; font-size: 0.85rem; font-family: var(--font-mono)" placeholder="${urlPlaceholder}" value="${escapeHtml(d.rtmp_url)}">
             </td>
-            <td>
+            <td data-label="Stream Key">
                 <input type="text" class="form-control d-key" autocomplete="off" spellcheck="false" data-lpignore="true" data-1p-ignore="true" style="padding: 0.4rem 0.8rem; font-size: 0.85rem; font-family: var(--font-mono)" placeholder="${keyPlaceholder}" value="">
                 ${d.stream_key_configured ? `<div style="font-size:0.72rem;color:${badgeColor};margin-top:0.2rem;">${badgeText}</div>` : ''}
             </td>
-            <td style="text-align: center; vertical-align: middle;">
-                <div style="display: flex; gap: 0.75rem; align-items: center; justify-content: center;">
-                    <input type="checkbox" class="d-enabled" style="width:16px; height:16px; cursor:pointer;" ${d.enabled ? "checked" : ""}>
-                    <button class="btn btn-danger btn-sm" style="padding: 0.2rem 0.4rem; background: var(--danger-color);" onclick="deleteDestinationRow(${index})">&times;</button>
+            <td data-label="Active / Delete" style="text-align: center; vertical-align: middle;">
+                <div style="display: flex; gap: 0.75rem; align-items: center; justify-content: flex-start;">
+                    <input type="checkbox" class="d-enabled" style="width:18px; height:18px; cursor:pointer;" ${d.enabled ? "checked" : ""}>
+                    <button class="btn btn-danger btn-sm" style="padding: 0.25rem 0.55rem; background: var(--danger-color);" onclick="deleteDestinationRow(${index})">&times;</button>
                 </div>
             </td>
         `;

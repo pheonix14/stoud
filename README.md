@@ -1,4 +1,4 @@
-# Stoud 3.8.0
+# Stoud 3.9.0
 
 A self-hosted web dashboard for managing 24/7 live streams to **YouTube Live**, **Twitch**, and custom RTMP destinations simultaneously. Built with Flask, FFmpeg, and `yt-dlp`, designed to run on **Render (Docker)** with **Supabase `stoud_*` tables** persistence and optional **Google OAuth 2.0 (`drive.readonly`)**.
 
@@ -26,7 +26,7 @@ Run [`supabase_schema.sql`](supabase_schema.sql) once in your Supabase **SQL Edi
 1. Open `https://<your-render-url>/settings`.
 2. Enter your **YouTube Live** stream key.
 3. Click **Add Twitch** (or name a row `Twitch`) — `rtmp://live.twitch.tv/app` fills automatically — paste your Twitch stream key, and check **Active**.
-4. Click **Save Configuration Changes**. Saved keys are hidden from the browser for security and show **`Saved on server`** with a green **`Saved`** label.
+4. Click **Save Configuration Changes**. Full raw keys stay redacted from unauthenticated API calls for security, while Settings shows a visible input for typing plus a saved hint (`••••WXYZ`) under each configured key.
 5. On the **Dashboard**, keep **`All enabled destinations`** selected and click **Start Stream** to broadcast to both at once.
 
 ---
@@ -89,7 +89,9 @@ For reliable 24/7 playback with zero Google/YouTube restrictions, direct `https:
 - `settings.py` — Thread-safe persistence across `public.stoud_live`, `public.stoud_config`, and `public.stoud_gcloud` in Supabase.
 - `supabase_schema.sql` — Full SQL migration for all three `stoud_*` tables.
 - `google_oauth.py` — Stdlib OAuth 2.0 helper (`drive.readonly`), CSRF state, and access-token cache.
-- `drive_source.py` / `drive_stream.py` — Range-based Google Drive streaming with optional OAuth Bearer auth and 429 cooldowns.
+- `drive_source.py` / `drive_stream.py` — Range-based Google Drive API v3 streaming (`supportsAllDrives=true` for 50GB–100GB+ files & Shared Drives), optional OAuth Bearer auth, `401` token refresh retry, 256KB zero-disk auto-resume (up to 8 consecutive retries), and 429 cooldowns.
+- Authenticated preview proxy (`GET /api/media/drive-preview/<file_id>`) — streams Dashboard `<video>` previews via backend OAuth instead of anonymous Google Drive iframes.
+- Complete portrait mobile layout (`360px` / `390px`) — 5-tab navigation bar with zero clipping and stacked mobile cards for stream destinations.
 - `player.py` — FFmpeg subprocess manager, continuous RTMP relay, optional `download_first` YouTube mode, and short terminal logs.
 - `runner.py` — Background queue, scheduler, and keep-alive pinger.
 - `supabase_gcloud_schema.sql` — SQL migration for `public.stoud_gcloud`.
