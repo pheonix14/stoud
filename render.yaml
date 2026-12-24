@@ -17,5 +17,3 @@ services:
         value: 1
       - key: MALLOC_ARENA_MAX
         value: 2
-      - key: WERKZEUG_RUN_MAIN
-        value: true

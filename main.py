@@ -184,10 +184,10 @@ def api_start_stream():
             runner.current_queue = items
             runner.active_schedule_id = None
             info = player.start_stream(
-            first_item["url"], enabled_dests, quality,
-            budget_mode=budget_mode, portrait_mode=portrait_mode,
-            keep_rtmp_alive=bool(final_queue)
-        )
+                first_item["url"], enabled_dests, quality,
+                budget_mode=budget_mode, portrait_mode=portrait_mode,
+                keep_rtmp_alive=bool(items)
+            )
             settings_mgr.update_active_stream({
                 "status": "streaming",
                 "current_video": {"title": first_item.get("title", info.get("title")), "url": first_item["url"]},
@@ -483,7 +483,15 @@ def init_app():
 init_app()
 runner.start_runner()
 
-if __name__ == '__main__':
+def run_dev_server():
+    """Start the built-in Flask server safely even if WERKZEUG_RUN_MAIN leaked into env."""
+    # Werkzeug treats WERKZEUG_RUN_MAIN=true without WERKZEUG_SERVER_FD as a reloader child and crashes.
+    if os.environ.get("WERKZEUG_RUN_MAIN") and "WERKZEUG_SERVER_FD" not in os.environ:
+        os.environ.pop("WERKZEUG_RUN_MAIN", None)
     port = int(os.environ.get("PORT", 5000))
     print(f"Stoud v3 running at http://0.0.0.0:{port}")
     app.run(host='0.0.0.0', port=port, debug=False, use_reloader=False)
+
+
+if __name__ == '__main__':
+    run_dev_server()
