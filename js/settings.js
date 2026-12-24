@@ -379,7 +379,11 @@ async function syncConfigNow() {
 
 async function loadGoogleOAuthStatus() {
     const statusEl = document.getElementById("google-oauth-status");
+    const tableErrEl = document.getElementById("google-oauth-table-error");
     const redirectEl = document.getElementById("google-oauth-redirect-uri");
+    const clientIdInput = document.getElementById("google-client-id");
+    const clientSecretInput = document.getElementById("google-client-secret");
+    const secretSavedBadge = document.getElementById("google-client-secret-saved");
     const connectBtn = document.getElementById("google-oauth-connect-btn");
     const disconnectBtn = document.getElementById("google-oauth-disconnect-btn");
     if (!statusEl) return;
@@ -387,14 +391,33 @@ async function loadGoogleOAuthStatus() {
         const response = await fetch("/api/auth/google/status", { cache: "no-store" });
         const data = await response.json();
         if (redirectEl) redirectEl.textContent = data.redirect_uri || "";
+        if (clientIdInput && data.client_id && !clientIdInput.value) {
+            clientIdInput.value = data.client_id;
+        }
+        if (clientSecretInput) {
+            clientSecretInput.value = "";
+            clientSecretInput.placeholder = data.client_secret_configured ? "Saved on server" : "GOCSPX-...";
+        }
+        if (secretSavedBadge) {
+            secretSavedBadge.style.display = data.client_secret_configured ? "block" : "none";
+        }
+        if (tableErrEl) {
+            if (data.gcloud_table_error) {
+                tableErrEl.textContent = data.gcloud_table_error;
+                tableErrEl.style.display = "block";
+            } else {
+                tableErrEl.style.display = "none";
+            }
+        }
         if (!data.configured) {
-            statusEl.textContent = "Optional — not configured. Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in Render to enable.";
+            statusEl.textContent = "Optional — not configured. Paste Client ID & Secret below to save in Supabase stoud_gcloud (or set env vars).";
+            statusEl.style.color = "var(--text-secondary)";
             if (connectBtn) connectBtn.style.display = "none";
             if (disconnectBtn) disconnectBtn.style.display = "none";
         } else if (data.connected) {
             statusEl.textContent = data.email
-                ? `Connected to Google Drive as ${data.email}.`
-                : "Connected to Google Drive.";
+                ? `Connected to Google Drive as ${data.email} (credentials: ${data.source || "stoud_gcloud"}).`
+                : `Connected to Google Drive (credentials: ${data.source || "stoud_gcloud"}).`;
             statusEl.style.color = "#34d399";
             if (connectBtn) {
                 connectBtn.textContent = "Reconnect Google Drive";
@@ -402,7 +425,7 @@ async function loadGoogleOAuthStatus() {
             }
             if (disconnectBtn) disconnectBtn.style.display = "inline-flex";
         } else {
-            statusEl.textContent = "Ready to connect (optional). Click Connect Google Drive to sign in.";
+            statusEl.textContent = `Ready to connect (source: ${data.source || "stoud_gcloud"}). Click Connect Google Drive to sign in.`;
             statusEl.style.color = "var(--text-secondary)";
             if (connectBtn) {
                 connectBtn.textContent = "Connect Google Drive";
@@ -412,6 +435,31 @@ async function loadGoogleOAuthStatus() {
         }
     } catch (err) {
         statusEl.textContent = "Could not check Google OAuth status.";
+    }
+}
+
+async function saveGoogleOAuthCredentials() {
+    const client_id = (document.getElementById("google-client-id")?.value || "").trim();
+    const client_secret = (document.getElementById("google-client-secret")?.value || "").trim();
+    if (!client_id) {
+        showToast("Please enter a Google Client ID.", "danger");
+        return;
+    }
+    try {
+        const response = await fetch("/api/auth/google/credentials", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ client_id, client_secret })
+        });
+        const data = await response.json();
+        if (response.ok && data.success) {
+            showToast(data.gcloud_table_error ? "Saved locally (create stoud_gcloud table in Supabase to sync)." : "Google OAuth credentials saved to stoud_gcloud!");
+            loadGoogleOAuthStatus();
+        } else {
+            showToast(data.error || "Failed to save Google OAuth credentials.", "danger");
+        }
+    } catch (err) {
+        showToast("Error saving Google OAuth credentials.", "danger");
     }
 }
 

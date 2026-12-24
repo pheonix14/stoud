@@ -17,14 +17,46 @@ GOOGLE_DRIVE_ABOUT_URL = "https://www.googleapis.com/drive/v3/about?fields=user(
 _lock = threading.Lock()
 _cached_access_token = {"token": "", "expires_at": 0.0, "refresh_token": ""}
 _pending_states = {}
+_credentials_provider = None
+
+
+def set_credentials_provider(provider_fn):
+    """Register a callable returning {'client_id', 'client_secret', 'redirect_uri'} from stoud_gcloud."""
+    global _credentials_provider
+    _credentials_provider = provider_fn
+
+
+def _stored_creds():
+    if _credentials_provider is None:
+        return {}
+    try:
+        data = _credentials_provider()
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
 
 
 def get_client_id():
-    return os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+    env_val = os.environ.get("GOOGLE_CLIENT_ID", "").strip()
+    if env_val:
+        return env_val
+    return (_stored_creds().get("client_id") or "").strip()
 
 
 def get_client_secret():
-    return os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+    env_val = os.environ.get("GOOGLE_CLIENT_SECRET", "").strip()
+    if env_val:
+        return env_val
+    return (_stored_creds().get("client_secret") or "").strip()
+
+
+def get_credentials_source():
+    if os.environ.get("GOOGLE_CLIENT_ID", "").strip() and os.environ.get("GOOGLE_CLIENT_SECRET", "").strip():
+        return "env"
+    stored = _stored_creds()
+    if (stored.get("client_id") or "").strip() and (stored.get("client_secret") or "").strip():
+        return stored.get("source") or "stoud_gcloud"
+    return "none"
 
 
 def is_configured():
@@ -35,6 +67,9 @@ def resolve_redirect_uri(request_url_root=""):
     explicit = os.environ.get("GOOGLE_REDIRECT_URI", "").strip()
     if explicit:
         return explicit
+    stored_uri = (_stored_creds().get("redirect_uri") or "").strip()
+    if stored_uri:
+        return stored_uri
     render_url = os.environ.get("RENDER_EXTERNAL_URL", "").strip().rstrip("/")
     if render_url:
         return f"{render_url}/api/auth/google/callback"

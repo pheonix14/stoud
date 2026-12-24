@@ -11,6 +11,7 @@ import runner
 
 app = Flask(__name__, template_folder='pages')
 settings_mgr = runner.settings_mgr
+google_oauth.set_credentials_provider(settings_mgr.get_google_gcloud_credentials)
 drive_source.set_auth_provider(
     lambda: google_oauth.get_valid_access_token(settings_mgr.get_google_oauth_refresh_token)
 )
@@ -425,16 +426,37 @@ def api_download_ffmpeg():
     player.download_ffmpeg_background()
     return jsonify({"success": True, "message": "Download started in background."})
 
-# 9b. Optional Google OAuth 2.0 (Google Drive read-only access)
+# 9b. Optional Google OAuth 2.0 (Google Drive read-only access, stored in stoud_gcloud)
 @app.route('/api/auth/google/status', methods=['GET'])
 def api_google_oauth_status():
     cfg = settings_mgr.get_config(include_secrets=False)
     oauth = cfg.get("settings", {}).get("google_oauth", {})
+    creds = settings_mgr.get_google_gcloud_credentials()
     return jsonify({
         "configured": google_oauth.is_configured(),
+        "source": google_oauth.get_credentials_source(),
+        "client_id": creds.get("client_id", ""),
+        "client_secret_configured": bool(creds.get("client_secret")),
         "connected": bool(oauth.get("connected")),
         "email": oauth.get("email", ""),
         "redirect_uri": google_oauth.resolve_redirect_uri(request.url_root),
+        "gcloud_table_error": settings_mgr.gcloud_table_error,
+    })
+
+@app.route('/api/auth/google/credentials', methods=['POST'])
+def api_google_oauth_save_credentials():
+    data = request.json or {}
+    client_id = (data.get("client_id") or "").strip()
+    client_secret = (data.get("client_secret") or "").strip()
+    redirect_uri = (data.get("redirect_uri") or "").strip()
+    if not client_id:
+        return jsonify({"success": False, "error": "Google Client ID is required."}), 400
+    google_oauth.clear_cache()
+    ok = settings_mgr.save_google_oauth_credentials(client_id, client_secret, redirect_uri)
+    return jsonify({
+        "success": ok,
+        "configured": google_oauth.is_configured(),
+        "gcloud_table_error": settings_mgr.gcloud_table_error,
     })
 
 @app.route('/api/auth/google/start', methods=['GET'])

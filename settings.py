@@ -32,10 +32,19 @@ class SettingsManager:
         self.supabase_last_sync = None
         self.supabase_last_error = ""
         self.supabase_ready = False
+        self.gcloud_table_error = ""
+        self._gcloud_row = {
+            "client_id": "",
+            "client_secret": "",
+            "redirect_uri": "",
+            "refresh_token": "",
+            "email": "",
+        }
         self.config = self._load_local()
         self.config["active_stream"] = self._idle_stream()
         if self.supabase_enabled:
             self.sync_from_supabase(seed_if_missing=True)
+            self.load_gcloud_from_supabase()
         elif self.config.get("settings", {}).get("github_backup", {}).get("enabled"):
             self.sync_from_github()
 
@@ -76,6 +85,9 @@ class SettingsManager:
                     "path": "stoud-config.json",
                 },
                 "google_oauth": {
+                    "client_id": "",
+                    "client_secret": "",
+                    "redirect_uri": "",
                     "refresh_token": "",
                     "email": "",
                 },
@@ -162,7 +174,9 @@ class SettingsManager:
         github["token_configured"] = bool(github.get("token"))
         github["token"] = ""
         oauth = snapshot.get("settings", {}).get("google_oauth", {})
-        oauth["connected"] = bool(oauth.get("refresh_token"))
+        oauth["connected"] = bool(oauth.get("refresh_token") or self._gcloud_row.get("refresh_token"))
+        oauth["client_secret_configured"] = bool(oauth.get("client_secret") or self._gcloud_row.get("client_secret"))
+        oauth["client_secret"] = ""
         oauth["refresh_token"] = ""
         for destination in snapshot.get("settings", {}).get("destinations", []):
             destination["stream_key_configured"] = bool(destination.get("stream_key"))
@@ -338,6 +352,7 @@ class SettingsManager:
             backup_settings = config_snapshot.setdefault("settings", {}).setdefault("github_backup", {})
             backup_settings["token"] = ""
             backup_oauth = config_snapshot.setdefault("settings", {}).setdefault("google_oauth", {})
+            backup_oauth["client_secret"] = ""
             backup_oauth["refresh_token"] = ""
             for destination in config_snapshot.get("settings", {}).get("destinations", []):
                 destination["stream_key"] = ""
@@ -400,8 +415,13 @@ class SettingsManager:
                 incoming_backup["token"] = current_backup.get("token", "")
             incoming_oauth = incoming.get("google_oauth")
             current_oauth = current_settings.get("google_oauth", {})
-            if isinstance(incoming_oauth, dict) and not incoming_oauth.get("refresh_token"):
-                incoming_oauth["refresh_token"] = current_oauth.get("refresh_token", "")
+            if isinstance(incoming_oauth, dict):
+                incoming_oauth.pop("connected", None)
+                incoming_oauth.pop("client_secret_configured", None)
+                if not incoming_oauth.get("refresh_token"):
+                    incoming_oauth["refresh_token"] = current_oauth.get("refresh_token", "")
+                if not incoming_oauth.get("client_secret"):
+                    incoming_oauth["client_secret"] = current_oauth.get("client_secret", "")
                 incoming_oauth["email"] = incoming_oauth.get("email") or current_oauth.get("email", "")
             incoming_destinations = incoming.get("destinations")
             if isinstance(incoming_destinations, list):
@@ -418,9 +438,134 @@ class SettingsManager:
             current_settings.update(incoming)
         return self.save()
 
+    def _supabase_rest_request(self, method, path, body=None, headers=None):
+        request_headers = {
+            "apikey": self.supabase_key,
+            "User-Agent": "Stoud-Config-Sync",
+            "Accept": "application/json",
+        }
+        if self.supabase_key.startswith("eyJ"):
+            request_headers["Authorization"] = f"Bearer {self.supabase_key}"
+        if headers:
+            request_headers.update(headers)
+        request = urllib.request.Request(
+            f"{self.supabase_url}/rest/v1{path}",
+            data=body,
+            headers=request_headers,
+            method=method,
+        )
+        with urllib.request.urlopen(request, timeout=12) as response:
+            raw = response.read().decode("utf-8")
+            return json.loads(raw) if raw.strip() else None
+
+    def load_gcloud_from_supabase(self):
+        """Load Google OAuth credentials from public.stoud_gcloud if enabled and available."""
+        if not self.supabase_enabled:
+            return False
+        try:
+            rows = self._supabase_rest_request(
+                "GET",
+                "/stoud_gcloud?id=eq.default&select=id,client_id,client_secret,redirect_uri,refresh_token,email",
+            )
+            with self.lock:
+                self.gcloud_table_error = ""
+                if isinstance(rows, list) and rows:
+                    row = rows[0]
+                    self._gcloud_row = {
+                        "client_id": (row.get("client_id") or "").strip(),
+                        "client_secret": (row.get("client_secret") or "").strip(),
+                        "redirect_uri": (row.get("redirect_uri") or "").strip(),
+                        "refresh_token": (row.get("refresh_token") or "").strip(),
+                        "email": (row.get("email") or "").strip(),
+                    }
+                    oauth = self.config.setdefault("settings", {}).setdefault("google_oauth", {})
+                    for k in ("client_id", "client_secret", "redirect_uri", "refresh_token", "email"):
+                        if self._gcloud_row[k]:
+                            oauth[k] = self._gcloud_row[k]
+            return True
+        except urllib.error.HTTPError as exc:
+            err_text = exc.read().decode("utf-8", errors="replace")
+            with self.lock:
+                self.gcloud_table_error = f"stoud_gcloud unavailable (HTTP {exc.code}). Run supabase_gcloud_schema.sql in Supabase SQL Editor."
+            print(f"stoud_gcloud load error ({exc.code}): {err_text[:200]}")
+            return False
+        except Exception as exc:
+            with self.lock:
+                self.gcloud_table_error = f"stoud_gcloud load failed: {type(exc).__name__}"
+            return False
+
+    def _upsert_gcloud_to_supabase(self, payload):
+        if not self.supabase_enabled:
+            return False
+        body = json.dumps({
+            "id": "default",
+            "client_id": payload.get("client_id", ""),
+            "client_secret": payload.get("client_secret", ""),
+            "redirect_uri": payload.get("redirect_uri", ""),
+            "refresh_token": payload.get("refresh_token", ""),
+            "email": payload.get("email", ""),
+            "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }).encode("utf-8")
+        try:
+            self._supabase_rest_request(
+                "POST",
+                "/stoud_gcloud?on_conflict=id",
+                body=body,
+                headers={
+                    "Content-Type": "application/json",
+                    "Prefer": "resolution=merge-duplicates,return=minimal",
+                },
+            )
+            with self.lock:
+                self.gcloud_table_error = ""
+            return True
+        except urllib.error.HTTPError as exc:
+            with self.lock:
+                self.gcloud_table_error = f"stoud_gcloud save failed (HTTP {exc.code}). Run supabase_gcloud_schema.sql in Supabase SQL Editor."
+            return False
+        except Exception as exc:
+            with self.lock:
+                self.gcloud_table_error = f"stoud_gcloud save failed: {type(exc).__name__}"
+            return False
+
+    def get_google_gcloud_credentials(self):
+        with self.lock:
+            oauth = self.config.get("settings", {}).get("google_oauth", {})
+            g = self._gcloud_row
+            from_table = bool((g.get("client_id") or "").strip() and (g.get("client_secret") or "").strip())
+            return {
+                "client_id": (g.get("client_id") or oauth.get("client_id") or "").strip(),
+                "client_secret": (g.get("client_secret") or oauth.get("client_secret") or "").strip(),
+                "redirect_uri": (g.get("redirect_uri") or oauth.get("redirect_uri") or "").strip(),
+                "source": "stoud_gcloud" if from_table else "config",
+            }
+
+    def save_google_oauth_credentials(self, client_id, client_secret="", redirect_uri=""):
+        with self.lock:
+            oauth = self.config.setdefault("settings", {}).setdefault("google_oauth", {})
+            oauth["client_id"] = (client_id or "").strip()
+            if (client_secret or "").strip():
+                oauth["client_secret"] = client_secret.strip()
+            oauth["redirect_uri"] = (redirect_uri or "").strip()
+            self._gcloud_row.update({
+                "client_id": oauth["client_id"],
+                "client_secret": oauth.get("client_secret", ""),
+                "redirect_uri": oauth["redirect_uri"],
+                "refresh_token": oauth.get("refresh_token", ""),
+                "email": oauth.get("email", ""),
+            })
+            snapshot = copy.deepcopy(self._gcloud_row)
+        table_ok = self._upsert_gcloud_to_supabase(snapshot) if self.supabase_enabled else False
+        local_ok = self.save()
+        return table_ok or local_ok
+
     def get_google_oauth_refresh_token(self):
         with self.lock:
-            return (self.config.get("settings", {}).get("google_oauth", {}).get("refresh_token") or "").strip()
+            return (
+                self._gcloud_row.get("refresh_token")
+                or self.config.get("settings", {}).get("google_oauth", {}).get("refresh_token")
+                or ""
+            ).strip()
 
     def set_google_oauth(self, refresh_token, email=""):
         with self.lock:
@@ -429,14 +574,28 @@ class SettingsManager:
                 oauth["refresh_token"] = refresh_token.strip()
             if email is not None:
                 oauth["email"] = email.strip()
-        return self.save()
+            self._gcloud_row.update({
+                "client_id": self._gcloud_row.get("client_id") or oauth.get("client_id", ""),
+                "client_secret": self._gcloud_row.get("client_secret") or oauth.get("client_secret", ""),
+                "redirect_uri": self._gcloud_row.get("redirect_uri") or oauth.get("redirect_uri", ""),
+                "refresh_token": oauth.get("refresh_token", ""),
+                "email": oauth.get("email", ""),
+            })
+            snapshot = copy.deepcopy(self._gcloud_row)
+        table_ok = self._upsert_gcloud_to_supabase(snapshot) if self.supabase_enabled else False
+        local_ok = self.save()
+        return table_ok or local_ok
 
     def clear_google_oauth(self):
         with self.lock:
-            self.config.setdefault("settings", {})["google_oauth"] = {
-                "refresh_token": "",
-                "email": "",
-            }
+            oauth = self.config.setdefault("settings", {}).setdefault("google_oauth", {})
+            oauth["refresh_token"] = ""
+            oauth["email"] = ""
+            self._gcloud_row["refresh_token"] = ""
+            self._gcloud_row["email"] = ""
+            snapshot = copy.deepcopy(self._gcloud_row)
+        if self.supabase_enabled:
+            self._upsert_gcloud_to_supabase(snapshot)
         return self.save()
 
     def get_settings(self):

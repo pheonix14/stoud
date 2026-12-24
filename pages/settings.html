@@ -220,15 +220,28 @@
         <div class="card">
             <div class="card-title">Google OAuth (Google Drive — Optional)</div>
             <p style="color: var(--text-secondary); font-size: 0.9rem; margin-bottom: 1rem;">
-                Optional sign-in for streaming your own Google Drive files via the official Drive API (<code>drive.readonly</code>) instead of anonymous share links. Set <code>GOOGLE_CLIENT_ID</code> and <code>GOOGLE_CLIENT_SECRET</code> in Render environment variables.
+                Optional sign-in for streaming your own Google Drive files via the official Drive API (<code>drive.readonly</code>) instead of anonymous share links. Credentials are stored privately in Supabase table <code>public.stoud_gcloud</code> (or Render env vars <code>GOOGLE_CLIENT_ID</code> / <code>GOOGLE_CLIENT_SECRET</code>).
             </p>
             <div id="google-oauth-status" role="status" style="color: var(--text-secondary); font-size: 0.9rem; margin-bottom: 0.75rem;">
                 Checking Google OAuth status...
             </div>
+            <div id="google-oauth-table-error" style="display: none; color: #f87171; font-size: 0.82rem; margin-bottom: 0.75rem;"></div>
             <div style="font-size: 0.8rem; color: var(--text-secondary); margin-bottom: 1rem;">
                 Authorized redirect URI: <code id="google-oauth-redirect-uri" style="font-family: var(--font-mono); color: #93c5fd;">Loading...</code>
             </div>
+            <div class="form-row" style="margin-bottom: 0.75rem;">
+                <div class="form-group">
+                    <label for="google-client-id">Google Client ID</label>
+                    <input type="text" id="google-client-id" class="form-control" autocomplete="off" placeholder="xxxxx.apps.googleusercontent.com">
+                </div>
+                <div class="form-group">
+                    <label for="google-client-secret">Google Client Secret</label>
+                    <input type="password" id="google-client-secret" class="form-control" autocomplete="new-password" placeholder="GOCSPX-...">
+                    <div id="google-client-secret-saved" style="display: none; font-size: 0.7rem; color: #34d399; margin-top: 0.2rem;">Saved</div>
+                </div>
+            </div>
             <div style="display: flex; gap: 0.5rem; flex-wrap: wrap;">
+                <button type="button" class="btn btn-secondary btn-sm" onclick="saveGoogleOAuthCredentials()">Save OAuth Credentials</button>
                 <a id="google-oauth-connect-btn" class="btn btn-primary btn-sm" href="/api/auth/google/start" style="display: none; text-decoration: none;">Connect Google Drive</a>
                 <button type="button" id="google-oauth-disconnect-btn" class="btn btn-danger btn-sm" onclick="disconnectGoogleOAuth()" style="display: none;">Disconnect</button>
             </div>

@@ -1,32 +1,89 @@
 # Stoud 3.7.01
 
-Stoud manages YouTube and Twitch broadcasts from a Render web service.
+A self-hosted web dashboard for managing 24/7 live streams to **YouTube Live**, **Twitch**, and custom RTMP destinations simultaneously. Built with Flask, FFmpeg, and `yt-dlp`, designed to run on **Render (Docker)** with **Supabase** persistence and optional **Google OAuth 2.0 (`drive.readonly`)**.
 
-## Continuous playback
+---
 
-Each video is played as one source without timed segments. Google Drive playback uses a local range reader without downloading the entire file. Source inspection makes one small range request and caches the result for five minutes. A 429 response pauses further requests for the file using the provider's Retry-After value or an increasing cooldown. Drive permissions and provider quotas still apply. If Drive continues to limit a file, wait for the limit to clear or use another authorized source.
+## Quick Setup Guide (Render + Supabase)
 
-YouTube videos are resolved with yt-dlp. The Docker image includes Node and the yt-dlp default dependencies for public and unlisted YouTube playback. Separate audio and video streams are supported. Sources without H.264 video are converted when copy quality is selected. Some videos require account access or are unavailable in the deployment region.
+### 1. Deploy on Render (No `.env` File Needed)
+1. Fork or connect `pheonix14/stoud` on [Render](https://dashboard.render.com).
+2. Create a **Blueprint** (`render.yaml`) or **Docker Web Service** pointing to `main`.
+3. In Render -> **Environment**, add your Supabase credentials (**never commit keys to Git**):
+   - `SUPABASE_URL` = `https://<your-project-ref>.supabase.co`
+   - `SUPABASE_KEY` = `<your-sb_secret-or-service-role-key>`
+   - (`SUPABASE_ENABLED=true` is already set by `Dockerfile` and auto-enables when both vars are set.)
+4. In Supabase **Storage**, create a **private** bucket named `stoud_config`. Stoud stores destinations (YouTube, Twitch, custom), stream keys, schedules, playlists, and saved videos in `stoud_config/stoud_config.json`.
 
-## Render deployment
+---
 
-Deploy the Docker image from this repository. Set these environment variables in the Render service settings.
+## Stream to YouTube + Twitch Together
+1. Open `https://<your-render-url>/settings`.
+2. Enter your **YouTube Live** stream key.
+3. Click **Add Twitch** (or name a row `Twitch`) — `rtmp://live.twitch.tv/app` fills automatically — paste your Twitch stream key, and check **Active**.
+4. Click **Save Configuration Changes**. Saved keys are hidden from the browser for security and show **`Saved on server`** with a green **`Saved`** label.
+5. On the **Dashboard**, keep **`All enabled destinations`** selected and click **Start Stream** to broadcast to both at once.
 
-- `SUPABASE_URL` is the project URL.
-- `SUPABASE_KEY` is the server API key.
-- `SUPABASE_ENABLED` is `true`.
+---
 
-The app reads the private `stoud_config/stoud_config.json` storage object at startup and writes configuration changes to it. The Supabase management access token is not needed for runtime storage. Settings shows the last sync status. Use the sync button to reload the stored configuration. The health endpoint reports whether sync is enabled and ready, along with its last successful sync time.
+## Optional: Google OAuth 2.0 for Google Drive (`public.stoud_gcloud`)
 
-Select All enabled destinations to send to YouTube and Twitch together. Configure each destination in Settings.
+Use this if Google Drive share links show sign-in prompts or HTML pages. Stoud reads your credentials from the private Supabase table **`public.stoud_gcloud`** (or `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` env vars if set).
 
-The app requests its public health endpoint every five minutes when the Render external URL is available. Render free services can still stop because of platform limits or restarts. Use an always-on paid instance when uninterrupted operation is required. Configure the Render health check path as `/api/health`.
+### Step 1: Create the `public.stoud_gcloud` Table in Supabase
+1. Open your Supabase project -> **SQL Editor**.
+2. Paste and run [`supabase_gcloud_schema.sql`](supabase_gcloud_schema.sql):
+   ```sql
+   CREATE TABLE IF NOT EXISTS public.stoud_gcloud (
+       id TEXT PRIMARY KEY DEFAULT 'default',
+       client_id TEXT NOT NULL DEFAULT '',
+       client_secret TEXT NOT NULL DEFAULT '',
+       redirect_uri TEXT NOT NULL DEFAULT '',
+       refresh_token TEXT NOT NULL DEFAULT '',
+       email TEXT NOT NULL DEFAULT '',
+       updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+   );
+   ALTER TABLE public.stoud_gcloud ENABLE ROW LEVEL SECURITY;
+   NOTIFY pgrst, 'reload schema';
+   ```
+   *(RLS stays enabled with no public policies, so only Stoud's backend `SUPABASE_KEY` can access it.)*
 
-## Components
+### Step 2: Create Google OAuth Credentials
+1. **Create a project:** https://console.cloud.google.com/projectcreate
+2. **Enable Google Drive API:** https://console.cloud.google.com/apis/library/drive.googleapis.com -> click **Enable**.
+3. **Configure OAuth Consent Screen:** https://console.cloud.google.com/apis/credentials/consent -> choose **External**, fill in App name (`Stoud`) and email, save, and add **your Gmail address** under Test users.
+4. **Create OAuth Client ID:** https://console.cloud.google.com/apis/credentials -> **+ Create Credentials** -> **OAuth client ID** -> **Web application**.
+5. Under **Authorized redirect URIs**, add:
+   ```
+   https://<your-render-url>/api/auth/google/callback
+   ```
+   (The exact URL is also displayed in Stoud under **Settings -> Google OAuth**.)
+6. Copy the **Client ID** and **Client Secret**.
 
-- `main.py` serves the dashboard and API.
-- `player.py` runs FFmpeg and manages destinations.
-- `drive_stream.py` provides continuous Drive reads.
-- `drive_source.py` handles Drive inspection caching and rate-limit cooldowns.
-- `runner.py` handles queues and schedules.
-- `settings.py` persists configuration.
+### Step 3: Save Credentials in `stoud_gcloud` & Connect
+1. Open `https://<your-render-url>/settings`.
+2. Scroll to **Google OAuth (Google Drive — Optional)**.
+3. Paste your **Client ID** and **Client Secret** and click **Save OAuth Credentials** (saves straight into `public.stoud_gcloud` — no Render env vars required).
+4. Click **Connect Google Drive** and sign in.
+
+*(Alternative: you can also set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` directly in Render -> Environment; env vars take priority over `stoud_gcloud`.)*
+
+---
+
+## Optional: YouTube Source Links on Cloud IPs
+YouTube blocks unauthenticated requests from cloud datacenter IPs like Render (`Sign in to confirm you're not a bot`). To use YouTube URLs as a *source* (direct or `download_first: true`):
+- Upload your own exported Netscape `cookies.txt` as a Render **Secret File** at `/etc/secrets/cookies.txt`, or set the `YOUTUBE_COOKIES` environment variable (raw text, `\n`-escaped, or base64).
+- Never commit `cookies.txt` to a public GitHub repo.
+
+For reliable 24/7 playback with zero Google/YouTube restrictions, direct `https://` MP4/MKV/HLS links (for example from Cloudflare R2) work out of the box.
+
+---
+
+## Architecture
+- `main.py` — Flask REST API, health check (`/api/health`), Google OAuth routes, and Gunicorn entry point.
+- `settings.py` — Thread-safe config persistence (`stoud_config/stoud_config.json` in Supabase Storage + `public.stoud_gcloud` table for Google OAuth).
+- `google_oauth.py` — Stdlib OAuth 2.0 helper (`drive.readonly`), CSRF state, and access-token cache.
+- `drive_source.py` / `drive_stream.py` — Range-based Google Drive streaming with optional OAuth Bearer auth and 429 cooldowns.
+- `player.py` — FFmpeg subprocess manager, continuous RTMP relay, optional `download_first` YouTube mode, and short terminal logs.
+- `runner.py` — Background queue, scheduler, and keep-alive pinger.
+- `supabase_gcloud_schema.sql` — SQL migration for `public.stoud_gcloud`.

@@ -119,6 +119,39 @@ class TestGoogleOAuthAndDriveAuth(unittest.TestCase):
             self.assertTrue(r_disc.get_json()["success"])
             clear_mock.assert_called_once()
 
+    def test_google_oauth_falls_back_to_stoud_gcloud_provider_and_credentials_endpoint(self):
+        import google_oauth
+        import main
+
+        prev = google_oauth._credentials_provider
+        try:
+            google_oauth.set_credentials_provider(lambda: {
+                "client_id": "table-cid.apps.googleusercontent.com",
+                "client_secret": "table-secret",
+                "redirect_uri": "https://stoud.onrender.com/api/auth/google/callback",
+                "source": "stoud_gcloud",
+            })
+            with patch.dict(os.environ, {"GOOGLE_CLIENT_ID": "", "GOOGLE_CLIENT_SECRET": "", "GOOGLE_REDIRECT_URI": ""}, clear=False):
+                self.assertTrue(google_oauth.is_configured())
+                self.assertEqual(google_oauth.get_client_id(), "table-cid.apps.googleusercontent.com")
+                self.assertEqual(google_oauth.get_credentials_source(), "stoud_gcloud")
+                self.assertEqual(
+                    google_oauth.resolve_redirect_uri("http://127.0.0.1:5000/"),
+                    "https://stoud.onrender.com/api/auth/google/callback",
+                )
+        finally:
+            google_oauth.set_credentials_provider(prev)
+
+        client = main.app.test_client()
+        with patch.object(main.settings_mgr, "save_google_oauth_credentials", return_value=True) as save_creds:
+            resp = client.post("/api/auth/google/credentials", json={
+                "client_id": "cid-from-ui",
+                "client_secret": "sec-from-ui",
+            })
+            self.assertEqual(resp.status_code, 200)
+            self.assertTrue(resp.get_json()["success"])
+            save_creds.assert_called_once_with("cid-from-ui", "sec-from-ui", "")
+
 
 if __name__ == "__main__":
     unittest.main()
