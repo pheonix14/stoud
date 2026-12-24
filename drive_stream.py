@@ -1,12 +1,41 @@
-"""Stream a public Drive video through a local HTTP range reader."""
+"""Stream a Drive video (including 10GB+ files) through a local HTTP range reader with auto-resume."""
 
+import http.client
 import http.server
 import re
 import threading
 import time
 import urllib.error
-import urllib.request
 import drive_source
+
+_MAX_STREAM_RETRIES = 5
+
+
+def _parse_start_and_end(byte_range):
+    if not byte_range:
+        return 0, None
+    match = re.fullmatch(r"bytes=(\d+)-(\d*)", byte_range)
+    if not match:
+        return None, None
+    start = int(match.group(1))
+    end = int(match.group(2)) if match.group(2) else None
+    return start, end
+
+
+def _parse_expected_end(headers, status, start_offset, end_offset):
+    if end_offset is not None:
+        return end_offset
+    content_range = headers.get("Content-Range", "")
+    if "/" in content_range:
+        total = content_range.rsplit("/", 1)[-1].strip()
+        if total.isdigit():
+            return int(total) - 1
+    content_length = headers.get("Content-Length", "")
+    if content_length.isdigit():
+        length = int(content_length)
+        base = start_offset if status == 206 else 0
+        return base + length - 1
+    return None
 
 
 class DriveStream:
@@ -42,7 +71,8 @@ class DriveStream:
                     self.send_error(404)
                     return
                 byte_range = self.headers.get("Range")
-                if byte_range and not re.fullmatch(r"bytes=\d+-\d*", byte_range):
+                start_offset, end_offset = _parse_start_and_end(byte_range)
+                if start_offset is None:
                     self.send_error(416)
                     return
                 upstream = None
@@ -62,17 +92,62 @@ class DriveStream:
                 except OSError:
                     self.send_error(502, "Video source unavailable")
                     return
-                try:
-                    with upstream:
-                        self.send_response(upstream.status)
-                        for name in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
-                            if upstream.headers.get(name):
-                                self.send_header(name, upstream.headers[name])
-                        self.end_headers()
-                        while chunk := upstream.read(256 * 1024):
-                            self.wfile.write(chunk)
-                except (OSError, BrokenPipeError):
-                    pass
+
+                expected_end = _parse_expected_end(upstream.headers, upstream.status, start_offset, end_offset)
+                current_pos = start_offset
+                retries = 0
+                headers_sent = False
+
+                while True:
+                    progress = False
+                    if upstream is not None:
+                        try:
+                            with upstream:
+                                if not headers_sent:
+                                    try:
+                                        self.send_response(upstream.status)
+                                        for name in ("Content-Type", "Content-Length", "Content-Range", "Accept-Ranges"):
+                                            if upstream.headers.get(name):
+                                                self.send_header(name, upstream.headers[name])
+                                        self.end_headers()
+                                    except OSError:
+                                        return
+                                    headers_sent = True
+                                while True:
+                                    chunk = upstream.read(256 * 1024)
+                                    if not chunk:
+                                        break
+                                    try:
+                                        self.wfile.write(chunk)
+                                    except OSError:
+                                        # Downstream FFmpeg client disconnected or stalled.
+                                        return
+                                    current_pos += len(chunk)
+                                    progress = True
+                        except (OSError, http.client.IncompleteRead, http.client.HTTPException):
+                            pass
+                        finally:
+                            upstream = None
+
+                    if expected_end is None or current_pos > expected_end:
+                        return
+                    if progress:
+                        retries = 0
+                    retries += 1
+                    if retries > _MAX_STREAM_RETRIES:
+                        stream.on_error("Google Drive connection dropped too many times; stopping stream.")
+                        return
+                    resume_range = f"bytes={current_pos}-{expected_end}" if end_offset is not None else f"bytes={current_pos}-"
+                    stream.on_error(f"Google Drive stream interrupted at {current_pos // (1024 * 1024)}MB; resuming ({retries}/{_MAX_STREAM_RETRIES})...")
+                    time.sleep(min(10, retries))
+                    try:
+                        upstream = drive_source.open_file(url, resume_range)
+                    except drive_source.DriveUnavailable as exc:
+                        stream.on_error(str(exc))
+                        return
+                    except (urllib.error.HTTPError, OSError):
+                        upstream = None
+                        continue
 
         return Handler
 

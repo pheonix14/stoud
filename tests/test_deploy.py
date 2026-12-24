@@ -137,18 +137,23 @@ class TestDockerDeployAndServer(unittest.TestCase):
             return {"title": "Track 1", "start_time": 123.0}
 
         client = main.app.test_client()
-        with (
-            patch.object(main.player, "extract_playlist_items", return_value=list(playlist_items)),
-            patch.object(main.player, "start_stream", side_effect=fake_start_stream),
-            patch.object(main.settings_mgr, "update_active_stream", return_value=True),
-        ):
-            resp = client.post(
-                "/api/stream/start",
-                json={
-                    "url": "https://www.youtube.com/playlist?list=PLtest123",
-                    "rtmp_url": "rtmp://a.rtmp.youtube.com/live2/test-key",
-                },
-            )
+        prev_queue = list(main.runner.current_queue)
+        try:
+            with (
+                patch.object(main.player, "extract_playlist_items", return_value=list(playlist_items)),
+                patch.object(main.player, "start_stream", side_effect=fake_start_stream),
+                patch.object(main.settings_mgr, "update_active_stream", return_value=True),
+            ):
+                resp = client.post(
+                    "/api/stream/start",
+                    json={
+                        "url": "https://www.youtube.com/playlist?list=PLtest123",
+                        "rtmp_url": "rtmp://a.rtmp.youtube.com/live2/test-key",
+                    },
+                )
+        finally:
+            main.runner.current_queue = prev_queue
+            main.runner.active_schedule_id = None
 
         data = resp.get_json()
         self.assertEqual(resp.status_code, 200, msg=f"Unexpected error: {data}")
