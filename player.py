@@ -13,6 +13,7 @@ import zipfile
 import shutil
 import gc
 from drive_stream import DriveStream
+import drive_source
 
 active_process = None
 rtmp_relay_process = None
@@ -217,105 +218,16 @@ def add_log(message):
 # MEDIA HELPERS & GOOGLE DRIVE SHARD ENGINE
 # ============================================================
 def extract_gdrive_id(url):
-    """Extract Google Drive file ID from various URL patterns."""
-    if not url:
-        return None
-    patterns = [
-        r'/file/d/([a-zA-Z0-9_-]+)',
-        r'id=([a-zA-Z0-9_-]+)',
-        r'/open\?id=([a-zA-Z0-9_-]+)',
-        r'/uc\?id=([a-zA-Z0-9_-]+)'
-    ]
-    for p in patterns:
-        m = re.search(p, url)
-        if m:
-            return m.group(1)
-    return None
+    return drive_source.file_id(url)
+
 
 def resolve_gdrive_url(url):
-    """
-    Resolve Google Drive link (even 50GB+) to direct streaming URL.
-    Handles Google's large-file virus confirmation tokens and Range capability.
-    """
-    import yt_dlp
-    add_log(f"Resolving Google Drive URL: {url}")
-    file_id = extract_gdrive_id(url)
-    
-    ydl_opts = {
-        'quiet': True,
-        'no_warnings': True,
-    }
-    
-    video_url = None
-    user_agent = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
-    title = f'GDrive Video ({file_id})' if file_id else 'GDrive Video'
-    
-    # 1. First attempt with yt-dlp
-    try:
-        with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-            if info:
-                video_url = info.get('url')
-                title = info.get('title') or title
-                user_agent = info.get('http_headers', {}).get('User-Agent', user_agent)
-    except Exception as e:
-        add_log(f"yt-dlp GDrive resolution note: {e}")
-        
-    # 2. Fallback to direct download URL with confirm=t
-    if not video_url and file_id:
-        add_log(f"Using direct Google Drive API endpoint for ID: {file_id}")
-        video_url = f"https://drive.usercontent.google.com/download?id={file_id}&export=download&confirm=t"
-        
-    if not video_url:
-        raise Exception("Could not resolve Google Drive stream URL.")
-        
-    add_log(f"Google Drive stream link ready for Range-Sharded engine.")
-    return video_url, user_agent, title
+    """Use a single continuous Drive source without a metadata extraction request."""
+    ident = drive_source.file_id(url)
+    if not ident:
+        raise drive_source.DriveUnavailable("Invalid Google Drive file link.")
+    return url, "Stoud-Video-Reader/1.0", f"Google Drive Video ({ident})"
 
-def query_gdrive_file_size(direct_url, user_agent=None):
-    """
-    Fast query for file size using a 100-byte Range request.
-    Downloads only 100 bytes, returns total size in bytes (e.g. 50GB = ~53,687,091,200).
-    """
-    try:
-        headers = {"Range": "bytes=0-99"}
-        if user_agent:
-            headers["User-Agent"] = user_agent
-        req = urllib.request.Request(direct_url, headers=headers)
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            cr = resp.headers.get("Content-Range")
-            if cr and "/" in cr:
-                total_str = cr.split("/")[1].strip()
-                if total_str.isdigit():
-                    return int(total_str)
-    except Exception as e:
-        add_log(f"Range size probe note: {e}")
-    return None
-
-
-def probe_remote_duration(direct_url, user_agent=None):
-    """Read remote container metadata with FFprobe without downloading the file."""
-    cmd = [
-        get_ffmpeg_executable().replace("ffmpeg", "ffprobe"),
-        "-v", "error",
-        "-rw_timeout", "15000000",
-        "-probesize", "10000000",
-        "-analyzeduration", "10000000",
-        "-show_entries", "format=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1",
-    ]
-    if user_agent:
-        cmd.extend(["-user_agent", user_agent])
-    cmd.append(direct_url)
-    try:
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=20, check=False)
-        if result.returncode == 0:
-            duration = float(result.stdout.strip())
-            return duration if math.isfinite(duration) and duration > 0 else None
-        add_log(f"Remote duration probe note: {result.stderr.strip()[:240]}")
-    except Exception as exc:
-        add_log(f"Remote duration probe note: {exc}")
-    return None
 
 def get_local_mp4_duration(filepath):
     """Parse MP4 mvhd box to extract exact duration and timescale without external tools."""
@@ -355,102 +267,40 @@ def get_local_mp4_duration(filepath):
     return None
 
 def inspect_media(url):
-    """
-    Inspect a media link and return metadata including duration, filesize,
-    whether it's a large 50GB file, and recommended shard plan.
-    Supports Google Drive links, YouTube links, and local video captures.
-    """
+    """Inspect a source without splitting video or probing Drive repeatedly."""
     import yt_dlp
-    is_gdrive = "drive.google.com" in url
+    is_gdrive = drive_source.file_id(url) is not None
     is_youtube = "youtube.com" in url or "youtu.be" in url
     is_local = os.path.exists(url)
-    
-    info_dict = {
-        "url": url,
-        "is_gdrive": is_gdrive,
-        "is_youtube": is_youtube,
-        "is_local": is_local,
-        "title": os.path.basename(url) if is_local else "Unknown Media",
-        "duration": None,
-        "duration_formatted": "Unknown",
-        "filesize_bytes": None,
-        "filesize_gb": None,
-        "is_large": False,
-        "recommended_shard_minutes": 30,
-        "recommended_shards": 1
+    info = {
+        "url": url, "is_gdrive": is_gdrive, "is_youtube": is_youtube,
+        "is_local": is_local, "title": "Unknown Media", "duration": None,
+        "duration_formatted": "Unknown", "filesize_bytes": None,
+        "filesize_gb": None, "is_large": False,
+        "recommended_shard_minutes": 30, "recommended_shards": 1,
     }
-    
-    # 1. Local file inspection
     if is_local:
-        try:
-            size_bytes = os.path.getsize(url)
-            info_dict["filesize_bytes"] = size_bytes
-            info_dict["filesize_gb"] = round(size_bytes / (1024 ** 3), 2)
-            info_dict["title"] = os.path.basename(url)
-            
-            dur = get_local_mp4_duration(url)
-            if dur:
-                info_dict["duration"] = dur
-                secs = int(dur)
-                info_dict["duration_formatted"] = time.strftime('%H:%M:%S', time.gmtime(secs))
-        except Exception as e:
-            add_log(f"Local file inspect error: {e}")
-            
-    # 2. Remote inspection via yt-dlp
-    elif not is_local:
-        try:
-            ydl_opts = {'quiet': True, 'no_warnings': True, 'js_runtimes': {'node': {}}}
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                data = ydl.extract_info(url, download=False)
-                if data:
-                    info_dict["title"] = data.get("title", info_dict["title"])
-                    info_dict["duration"] = data.get("duration")
-                    if info_dict["duration"]:
-                        secs = int(info_dict["duration"])
-                        info_dict["duration_formatted"] = time.strftime('%H:%M:%S', time.gmtime(secs))
-                    
-                    direct_url = data.get("url")
-                    if direct_url and is_gdrive:
-                        ua = data.get('http_headers', {}).get('User-Agent')
-                        size = query_gdrive_file_size(direct_url, ua)
-                        if size:
-                            info_dict["filesize_bytes"] = size
-                            info_dict["filesize_gb"] = round(size / (1024 ** 3), 2)
-                        if not info_dict["duration"]:
-                            info_dict["duration"] = probe_remote_duration(direct_url, ua)
-                            if info_dict["duration"]:
-                                secs = int(info_dict["duration"])
-                                info_dict["duration_formatted"] = time.strftime('%H:%M:%S', time.gmtime(secs))
-        except Exception as e:
-            add_log(f"Inspect error: {e}")
-            if is_gdrive:
-                fid = extract_gdrive_id(url)
-                if fid:
-                    info_dict["title"] = f"Google Drive Video ({fid})"
-                    direct_url = f"https://drive.usercontent.google.com/download?id={fid}&export=download&confirm=t"
-                    size = query_gdrive_file_size(direct_url)
-                    if size:
-                        info_dict["filesize_bytes"] = size
-                        info_dict["filesize_gb"] = round(size / (1024 ** 3), 2)
-                    if not info_dict["duration"]:
-                        info_dict["duration"] = probe_remote_duration(direct_url)
-                        if info_dict["duration"]:
-                            secs = int(info_dict["duration"])
-                            info_dict["duration_formatted"] = time.strftime('%H:%M:%S', time.gmtime(secs))
-                        
-    # Determine if large file
-    size_gb = info_dict.get("filesize_gb") or 0
-    duration_secs = info_dict.get("duration") or 0
-    if size_gb >= 1.0 or duration_secs >= 1800 or is_gdrive:
-        info_dict["is_large"] = True
-        
-    shard_secs = 30 * 60
-    if duration_secs > 0:
-        info_dict["recommended_shards"] = max(1, math.ceil(duration_secs / shard_secs))
-    elif size_gb >= 50.0:
-        info_dict["recommended_shards"] = max(1, math.ceil((size_gb * 8000 / 10) / shard_secs))
-        
-    return info_dict
+        info["title"] = os.path.basename(url)
+        info["filesize_bytes"] = os.path.getsize(url)
+        info["duration"] = get_local_mp4_duration(url)
+    elif is_gdrive:
+        info["title"] = f"Google Drive Video ({drive_source.file_id(url)})"
+        info.update(drive_source.inspect(url))
+    else:
+        opts = {"quiet": True, "no_warnings": True, "noplaylist": True,
+                "js_runtimes": {"node": {}}}
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            data = ydl.extract_info(url, download=False) or {}
+        info["title"] = data.get("title") or info["title"]
+        info["duration"] = data.get("duration")
+        info["filesize_bytes"] = data.get("filesize") or data.get("filesize_approx")
+    if info["filesize_bytes"]:
+        info["filesize_gb"] = round(info["filesize_bytes"] / 1024**3, 2)
+    if info["duration"]:
+        info["duration_formatted"] = time.strftime("%H:%M:%S", time.gmtime(info["duration"]))
+    info["is_large"] = bool(is_gdrive or (info["filesize_gb"] or 0) >= 1)
+    return info
+
 
 def get_media_from_path(path):
     if not path:
@@ -520,9 +370,13 @@ def resolve_youtube_url(url):
         title = info.get('title', 'YouTube Video')
         requested_formats = info.get('requested_formats')
         if requested_formats and len(requested_formats) >= 2:
-            return requested_formats[0].get('url'), requested_formats[1].get('url'), title, False
+            video = next((f for f in requested_formats if f.get('vcodec') not in (None, 'none')), requested_formats[0])
+            audio = next((f for f in requested_formats if f.get('acodec') not in (None, 'none') and f is not video), None)
+            codec = (video.get('vcodec') or '').lower()
+            return video.get('url'), audio.get('url') if audio else None, title, codec.startswith(('avc1', 'h264'))
         else:
-            return info.get('url'), None, title, True
+            codec = (info.get('vcodec') or '').lower()
+            return info.get('url'), None, title, codec.startswith(('avc1', 'h264'))
 
 # ============================================================
 # FFMPEG STATS PARSER
@@ -658,7 +512,7 @@ def build_ffmpeg_cmd(ffmpeg_exe, video_input, audio_input, destinations, quality
             "-reconnect_streamed", "1",
             "-reconnect_delay_max", "30",
             "-reconnect_on_network_error", "1",
-            "-reconnect_on_http_error", "4xx,5xx",
+            "-reconnect_on_http_error", "500,502,504",
         ])
         
     if is_image:
@@ -782,7 +636,7 @@ def _start_stream_impl(video_url, destinations, quality="copy", budget_mode=True
     add_log(f"[System Health] RAM: ~{avail_mb}MB | Disk: ~{disk_mb}MB | Budget Mode: {budget_mode}")
     
     is_youtube = "youtube.com" in video_url or "youtu.be" in video_url
-    is_gdrive = "drive.google.com" in video_url
+    is_gdrive = drive_source.file_id(video_url) is not None
     
     video_input = None
     audio_input = None
@@ -794,15 +648,13 @@ def _start_stream_impl(video_url, destinations, quality="copy", budget_mode=True
     
     try:
         if is_youtube:
-            video_input, audio_input, title, is_combined = resolve_youtube_url(video_url)
+            video_input, audio_input, title, copy_compatible = resolve_youtube_url(video_url)
+            if quality == "copy" and not copy_compatible:
+                quality = "transcode"
+                add_log("YouTube source requires H.264 conversion for RTMP output.")
         elif is_gdrive:
             video_input, user_agent_str, title = resolve_gdrive_url(video_url)
-            # Probe file size for metrics
-            size_bytes = query_gdrive_file_size(video_input, user_agent_str)
-            if size_bytes:
-                filesize_gb = round(size_bytes / (1024 ** 3), 2)
-                add_log(f"[GDrive Range Sharder] Stream target size: {filesize_gb} GB. Direct Range-streaming enabled.")
-            drive_stream = DriveStream(lambda: resolve_gdrive_url(video_url))
+            drive_stream = DriveStream(lambda: resolve_gdrive_url(video_url), on_error=add_log)
             drive_stream.source = (video_input, user_agent_str)
             video_input = drive_stream.url
             user_agent_str = None

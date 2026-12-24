@@ -1,0 +1,127 @@
+"""Low-request access to public Drive files. Never retry during a rate-limit cooldown."""
+
+import email.utils
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+
+class DriveUnavailable(Exception):
+    def __init__(self, message, retry_after=None):
+        super().__init__(message)
+        self.retry_after = retry_after
+
+
+_lock = threading.Lock()
+_cooldowns = {}
+_failures = {}
+_metadata = {}
+_inspection_locks = [threading.Lock() for _ in range(64)]
+_TTL = 300
+_AGENT = "Stoud-Video-Reader/1.0"
+
+
+def file_id(url):
+    try:
+        parsed = urllib.parse.urlsplit(url)
+        if parsed.hostname not in ("drive.google.com", "drive.usercontent.google.com"):
+            return None
+        parts = parsed.path.strip("/").split("/")
+        if len(parts) >= 3 and parts[:2] == ["file", "d"]:
+            value = parts[2]
+        else:
+            value = urllib.parse.parse_qs(parsed.query).get("id", [None])[0]
+        if value and all(c.isascii() and (c.isalnum() or c in "_-") for c in value):
+            return value
+    except ValueError:
+        pass
+    return None
+
+
+def direct_url(url):
+    ident = file_id(url)
+    if not ident:
+        raise DriveUnavailable("Invalid Google Drive file link.")
+    params = {"id": ident, "export": "download", "confirm": "t"}
+    resource_key = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("resourcekey")
+    if resource_key:
+        params["resourcekey"] = resource_key[0]
+    return "https://drive.usercontent.google.com/download?" + urllib.parse.urlencode(params)
+
+
+def _retry_seconds(value, fallback):
+    if value:
+        try:
+            return max(1, int(value))
+        except ValueError:
+            try:
+                return max(1, int(email.utils.parsedate_to_datetime(value).timestamp() - time.time()))
+            except (ValueError, TypeError, OverflowError):
+                pass
+    return fallback
+
+
+def open_file(url, byte_range=None):
+    ident = file_id(url)
+    if not ident:
+        raise DriveUnavailable("Invalid Google Drive file link.")
+    with _lock:
+        remaining = int(_cooldowns.get(ident, 0) - time.monotonic())
+    if remaining > 0:
+        raise DriveUnavailable(f"Google Drive is rate limiting this file. Retry in {remaining} seconds.", remaining)
+    headers = {"User-Agent": _AGENT}
+    if byte_range:
+        headers["Range"] = byte_range
+    try:
+        response = urllib.request.urlopen(urllib.request.Request(direct_url(url), headers=headers), timeout=25)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 429:
+            with _lock:
+                failures = _failures.get(ident, 0)
+                delay = _retry_seconds(exc.headers.get("Retry-After"), min(300, 5 * 2 ** min(failures, 6)))
+                _failures[ident] = failures + 1
+                _cooldowns[ident] = max(_cooldowns.get(ident, 0), time.monotonic() + delay)
+            exc.close()
+            raise DriveUnavailable(f"Google Drive is rate limiting this file. Retry in {delay} seconds.", delay) from None
+        if exc.code in (401, 403, 404):
+            exc.close()
+            raise DriveUnavailable("Google Drive denied access or the file was not found. Check the file's sharing permissions.") from None
+        raise
+    if "text/html" in response.headers.get("Content-Type", "").lower():
+        response.close()
+        raise DriveUnavailable("Google Drive returned a page instead of video. Check sharing or try again later.")
+    if byte_range and response.status != 206:
+        response.close()
+        raise DriveUnavailable("Google Drive did not accept the video range request.")
+    with _lock:
+        _cooldowns.pop(ident, None)
+        _failures.pop(ident, None)
+    return response
+
+
+def inspect(url):
+    ident = file_id(url)
+    if not ident:
+        raise DriveUnavailable("Invalid Google Drive file link.")
+    gate = _inspection_locks[hash(ident) % len(_inspection_locks)]
+    with gate:
+        with _lock:
+            entry = _metadata.get(ident)
+            if entry and entry[0] > time.monotonic():
+                return dict(entry[1])
+        with open_file(url, "bytes=0-0") as response:
+            content_range = response.headers.get("Content-Range", "")
+            total = content_range.rsplit("/", 1)[-1]
+            result = {"filesize_bytes": int(total) if total.isdigit() else None}
+        with _lock:
+            _metadata[ident] = (time.monotonic() + _TTL, result)
+            # Bound the inspection cache.
+            if len(_metadata) > 256:
+                expired = [key for key, value in _metadata.items() if value[0] <= time.monotonic()]
+                for key in expired:
+                    _metadata.pop(key, None)
+                if len(_metadata) > 256:
+                    _metadata.pop(next(iter(_metadata)))
+        return dict(result)

@@ -94,65 +94,48 @@ function updatePreviewPlayer(url, title) {
     }
 }
 
-// Media inspection when typing/pasting URLs
+// Inspect a source after typing stops. Aborted responses never update the form.
 function setupUrlInspector() {
     const input = document.getElementById("stream-url");
     if (!input) return;
-
+    const helper = document.getElementById("drive-shard-helper");
+    const badge = document.getElementById("drive-filesize-badge");
+    const detail = document.getElementById("drive-helper-text");
     input.addEventListener("input", () => {
         clearTimeout(inspectDebounceTimer);
         if (inspectRequestController) inspectRequestController.abort();
         const sequence = ++inspectSequence;
         const url = input.value.trim();
-        const helper = document.getElementById("drive-shard-helper");
-        const shardBtn = document.getElementById("btn-shard-queue");
-
-        const isDrive = url.includes("drive.google.com");
-        const isYoutube = (url.includes("youtube.com") || url.includes("youtu.be")) && !url.includes("list=") && !url.includes("playlist");
-
-        if (isDrive || isYoutube) {
-            helper.style.display = "block";
-            shardBtn.style.display = "block";
-            document.getElementById("drive-filesize-badge").innerText = isYoutube ? "Probing YouTube..." : "Probing Size...";
-            document.getElementById("drive-helper-text").innerText = isYoutube
-                ? "Inspecting YouTube video stream (unlisted/public) for sharded playback..."
-                : "Inspecting Google Drive video headers for optimal sharded plan...";
-
-            inspectDebounceTimer = setTimeout(async () => {
-                const controller = new AbortController();
-                inspectRequestController = controller;
-                try {
-                    const resp = await fetch("/api/media/inspect", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ url }),
-                        signal: controller.signal
-                    });
-                    const res = await resp.json();
-                    if (sequence !== inspectSequence || input.value.trim() !== url) return;
-                    if (res.success && res.info) {
-                        const info = res.info;
-                        const sizeStr = info.filesize_gb ? `${info.filesize_gb} GB` : (isYoutube ? (info.duration_formatted || "YouTube Stream") : "Large Drive File");
-                        document.getElementById("drive-filesize-badge").innerText = sizeStr;
-                        
-                        let text = `Detected "${info.title}". `;
-                        if (info.filesize_gb && info.filesize_gb >= 10) {
-                            text += `Large ${info.filesize_gb} GB file detected. The video will be sent in timed segments to refresh source links and limit memory use.`;
-                        } else if (info.duration_formatted && info.duration_formatted !== "Unknown") {
-                            text += `Duration: ${info.duration_formatted}. Recommended: ${info.recommended_shards} shard(s). Zero-disk direct stream active.`;
-                        } else {
-                            text += `HTTP Range sharding is active for zero disk usage on Render free tier.`;
-                        }
-                        document.getElementById("drive-helper-text").innerText = text;
-                    }
-                } catch (e) {
-                    if (e.name !== "AbortError") console.error("Inspection error:", e);
+        const supported = /https?:\/\/(?:www\.)?(?:drive\.google\.com|youtube\.com|youtu\.be)\//i.test(url);
+        helper.style.display = supported ? "block" : "none";
+        if (!supported) return;
+        badge.textContent = "Checking";
+        detail.textContent = "Checking the video source.";
+        inspectDebounceTimer = setTimeout(async () => {
+            const controller = new AbortController();
+            inspectRequestController = controller;
+            try {
+                const response = await fetch("/api/media/inspect", {
+                    method: "POST", headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ url }), signal: controller.signal
+                });
+                const result = await response.json();
+                if (sequence !== inspectSequence || input.value.trim() !== url) return;
+                if (!result.success) {
+                    badge.textContent = "Unavailable";
+                    detail.textContent = result.error || "The source could not be checked.";
+                    return;
                 }
-            }, 600);
-        } else {
-            helper.style.display = "none";
-            shardBtn.style.display = "none";
-        }
+                const info = result.info;
+                badge.textContent = info.filesize_gb ? info.filesize_gb + " GB" : "Ready";
+                detail.textContent = info.title + ". Continuous playback is enabled.";
+            } catch (error) {
+                if (error.name !== "AbortError" && sequence === inspectSequence) {
+                    badge.textContent = "Unavailable";
+                    detail.textContent = "Could not check this source. Please try again.";
+                }
+            }
+        }, 900);
     });
 }
 
@@ -475,14 +458,10 @@ async function startStream() {
     const qualitySelect = document.getElementById("stream-quality");
     const rtmpInput = document.getElementById("custom-rtmp-url");
     const destinationSelector = document.getElementById("destination-selector");
-    const shardBox = document.getElementById("enable-sharding");
-    const shardDurationSelect = document.getElementById("shard-duration-select");
     
     const url = urlInput.value.trim();
     const quality = qualitySelect.value;
     const rtmp_url = rtmpInput.value.trim();
-    const shard = shardBox ? shardBox.checked : true;
-    const shard_minutes = shardDurationSelect ? parseInt(shardDurationSelect.value) : 30;
     
     if (!url) {
         showToast("Please enter a video URL first.", "danger");
@@ -495,7 +474,7 @@ async function startStream() {
     startButton.textContent = "Starting stream...";
     
     try {
-        const payload = { url, quality, shard, shard_minutes, portrait_mode: portraitModeEnabled };
+        const payload = { url, quality, portrait_mode: portraitModeEnabled };
         if (destinationSelector.value === "custom") {
             if (rtmp_url) payload.rtmp_url = rtmp_url;
         } else {
@@ -526,35 +505,7 @@ async function startStream() {
     }
 }
 
-async function shardVideoToQueue() {
-    const urlInput = document.getElementById("stream-url");
-    const shardDurationSelect = document.getElementById("shard-duration-select");
-    const url = urlInput.value.trim();
-    const shard_minutes = shardDurationSelect ? parseInt(shardDurationSelect.value) : 30;
-    
-    if (!url) {
-        showToast("Please enter a video URL first.", "danger");
-        return;
-    }
-    
-    showToast("Inspecting and creating shards for queue...");
-    try {
-        const response = await fetch("/api/queue/shard_video", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ url, shard_minutes })
-        });
-        const data = await response.json();
-        if (data.success) {
-            showToast(`Queued ${data.total_shards} shards into Live Queue!`, "success");
-            fetchStatus();
-        } else {
-            showToast(`Failed to shard: ${data.error}`, "danger");
-        }
-    } catch (err) {
-        showToast("Error queuing shards.", "danger");
-    }
-}
+
 
 async function stopStream() {
     try {
@@ -644,7 +595,7 @@ function closeAddQueueModal() {
 async function addVideoToQueueSubmit() {
     const title = document.getElementById("queue-title").value.trim();
     const url = document.getElementById("queue-url").value.trim();
-    const autoShard = document.getElementById("queue-auto-shard").checked;
+    const autoShard = false;
     
     if (!url) {
         showToast("URL is required.", "danger");

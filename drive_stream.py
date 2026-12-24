@@ -6,10 +6,12 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import drive_source
 
 
 class DriveStream:
-    def __init__(self, resolve):
+    def __init__(self, resolve, on_error=None):
+        self.on_error = on_error or (lambda message: None)
         self.resolve = resolve
         self.lock = threading.Lock()
         self.source = None
@@ -44,40 +46,20 @@ class DriveStream:
                     self.send_error(416)
                     return
                 upstream = None
-                for attempt in range(4):
-                    try:
-                        url, agent = stream._source(refresh=attempt == 1)
-                        headers = {"User-Agent": agent or "Stoud-Video-Reader"}
-                        if byte_range:
-                            headers["Range"] = byte_range
-                        upstream = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30)
-                        if "text/html" in upstream.headers.get("Content-Type", "").lower():
-                            upstream.close()
-                            upstream = None
-                            if attempt == 0:
-                                continue
-                            break
-                        break
-                    except urllib.error.HTTPError as exc:
-                        if exc.code == 416:
-                            self.send_error(416)
-                            return
-                        if exc.code == 403 and attempt == 0:
-                            continue
-                        if exc.code in (429, 500, 502, 503, 504) and attempt < 3:
-                            try:
-                                delay = min(60, max(1, int(exc.headers.get("Retry-After", 2 ** (attempt + 1)))))
-                            except (ValueError, TypeError):
-                                delay = 2 ** (attempt + 1)
-                            time.sleep(delay)
-                            continue
-                        break
-                    except OSError:
-                        if attempt < 3:
-                            time.sleep(2 ** attempt)
-                            continue
-                        break
-                if upstream is None:
+                try:
+                    url, _ = stream._source()
+                    upstream = drive_source.open_file(url, byte_range)
+                except drive_source.DriveUnavailable as exc:
+                    stream.on_error(str(exc))
+                    self.send_response(503 if exc.retry_after else 502)
+                    if exc.retry_after:
+                        self.send_header("Retry-After", str(exc.retry_after))
+                    self.end_headers()
+                    return
+                except urllib.error.HTTPError as exc:
+                    self.send_error(416 if exc.code == 416 else 502)
+                    return
+                except OSError:
                     self.send_error(502, "Video source unavailable")
                     return
                 try:

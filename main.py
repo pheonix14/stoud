@@ -9,7 +9,7 @@ import runner
 
 app = Flask(__name__, template_folder='pages')
 settings_mgr = runner.settings_mgr
-APP_VERSION = "3.6.0"
+APP_VERSION = "3.6.1"
 
 UPLOAD_FOLDER = os.path.join(os.getcwd(), 'uploads')
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
@@ -82,6 +82,11 @@ def api_inspect_media():
     try:
         info = player.inspect_media(url)
         return jsonify({"success": True, "info": info})
+    except player.drive_source.DriveUnavailable as e:
+        response = jsonify({"success": False, "error": str(e), "retry_after": e.retry_after})
+        if e.retry_after:
+            response.headers["Retry-After"] = str(e.retry_after)
+        return response, 503 if e.retry_after else 502
     except Exception as e:
         return jsonify({"success": False, "error": str(e)}), 500
 
@@ -257,24 +262,7 @@ def api_add_queue():
 
 @app.route('/api/queue/shard_video', methods=['POST'])
 def api_shard_video_queue():
-    """Explicitly shard a video and add all shards to queue."""
-    data = request.json or {}
-    url = data.get("url")
-    title = data.get("title", "Sharded Video")
-    try:
-        shard_mins = int(data.get("shard_minutes", 30))
-    except (TypeError, ValueError):
-        return jsonify({"success": False, "error": "Shard length must be a whole number of minutes."}), 400
-    if not 1 <= shard_mins <= 180:
-        return jsonify({"success": False, "error": "Shard length must be between 1 and 180 minutes."}), 400
-    
-    if not url:
-        return jsonify({"success": False, "error": "URL is required"}), 400
-        
-    success, count = runner.add_sharded_to_queue(url, title, shard_duration_minutes=shard_mins)
-    if not success:
-        return jsonify({"success": False, "error": "Could not build a safe shard plan. Check the video link and its duration."}), 400
-    return jsonify({"success": True, "total_shards": count})
+    return jsonify({"success": False, "error": "Video splitting is disabled. Add the full video to the queue."}), 400
 
 @app.route('/api/queue/<int:idx>', methods=['DELETE'])
 def api_remove_queue(idx):
@@ -444,7 +432,12 @@ def api_health():
         "queue_length": len(runner.current_queue),
         "is_sharded": player.active_stream_info.get("is_sharded", False),
         "shard_info": player.active_stream_info.get("shard_info"),
-        "render_url": os.environ.get("RENDER_EXTERNAL_URL", "local")
+        "render_url": os.environ.get("RENDER_EXTERNAL_URL", "local"),
+        "config_sync": {
+            "enabled": settings_mgr.supabase_enabled,
+            "ready": settings_mgr.supabase_ready,
+            "last_sync": settings_mgr.supabase_last_sync
+        }
     })
 
 # ============================================================
