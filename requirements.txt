@@ -1,4 +1,4 @@
 Flask==3.0.3
-yt-dlp>=2024.3.10
+yt-dlp[default]>=2026.1.1
 werkzeug>=3.0.1
 gunicorn>=21.2.0

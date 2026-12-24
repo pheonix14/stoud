@@ -1,39 +1,31 @@
-# Stoud 3.5.1
+# Stoud 3.6.0
 
-Stoud is a self-hosted dashboard for scheduling and managing live video broadcasts. It uses Flask for the control panel and FFmpeg for media playback and RTMP delivery.
+Stoud manages YouTube and Twitch broadcasts from a Render web service.
 
-## What changed in 3.5.1
+## Continuous playback
 
-- Keeps one RTMP output connection open while the source video advances through time-based segments.
-- Refreshes remote source URLs between segments and closes the relay after the queue ends.
-- Rejects a large video when its duration cannot be confirmed, instead of silently sending it as one long stream.
-- Saves configuration atomically and keeps normal status checks in memory.
-- Adds explicit GitHub configuration sync and removes repeated full-page refreshes from the dashboard.
-- Uses a lower motion, responsive interface for desktop and phone screens.
+Each video is played as one source. Google Drive playback uses a local range reader to stream bytes without downloading the entire file. Temporary connection errors are retried and expired source links can be resolved again. Drive permissions and provider quotas still apply.
 
-## Video segmentation
+YouTube videos are resolved with yt-dlp. The Docker image includes Node and the yt-dlp default dependencies for public YouTube playback. Some videos require account access or are unavailable in the deployment region.
 
-Google Drive and long YouTube videos can be divided into configurable segments. FFmpeg seeks each source segment and feeds it into one persistent RTMP relay, so the broadcast destination sees a continuing output while the video is divided internally. The default segment length is 30 minutes; accepted values are 1 to 180 minutes.
+## Render deployment
 
-Large remote videos need a readable duration for a safe segment plan. Stoud uses the media metadata and, for Google Drive, a remote FFprobe request. If neither can confirm duration for a file at least 1 GB, the start request fails with an error rather than falling back to one long segment.
+Deploy the Docker image from this repository. Set these environment variables in the Render service settings.
 
-## Run locally
+- `SUPABASE_URL` is the project URL.
+- `SUPABASE_KEY` is the server API key.
+- `SUPABASE_ENABLED` is `true`.
 
-```bash
-python -m pip install -r requirements.txt
-python main.py
-```
+The app reads the private `stoud_config/stoud_config.json` storage object at startup and writes configuration changes to it. The Supabase management access token is not needed for runtime storage. Settings shows the last sync status. Use the sync button to reload the stored configuration.
 
-Open `http://localhost:5000`. FFmpeg must be available on the system path. The included Docker image installs FFmpeg automatically.
+Select All enabled destinations to send to YouTube and Twitch together. Configure each destination in Settings.
 
-## Deploy with Render
+The app requests its public health endpoint every five minutes when the Render external URL is available. Render free services can still stop because of platform limits or restarts. Use an always-on paid instance when uninterrupted operation is required. Configure the Render health check path as `/api/health`.
 
-Connect the repository to Render as a Blueprint. Render reads `render.yaml`, builds the Docker image, and checks `/api/health`. The dashboard stores configuration in a local `config.json` file. For persistence across instance replacement, enable the optional GitHub configuration backup in Settings and use a private repository. The GitHub access token is kept on the running instance and is not written into the backup file.
+## Components
 
-## Main files
-
-- `main.py` provides the Flask routes and health endpoint.
-- `player.py` builds FFmpeg commands, manages the persistent RTMP relay, and records stream status.
-- `runner.py` advances queues and scheduled broadcasts.
-- `settings.py` handles local configuration and optional GitHub backup.
-- `render.yaml` and `Dockerfile` define the Render deployment.
+- `main.py` serves the dashboard and API.
+- `player.py` runs FFmpeg and manages destinations.
+- `drive_stream.py` provides continuous Drive reads.
+- `runner.py` handles queues and schedules.
+- `settings.py` persists configuration.

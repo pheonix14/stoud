@@ -1,4 +1,6 @@
-FROM python:3.11-slim
+FROM node:24-bookworm-slim AS node_runtime
+FROM python:3.11-slim-bookworm
+COPY --from=node_runtime /usr/local/bin/node /usr/local/bin/node
 
 # Install system dependencies: FFmpeg for video streaming, curl for health checks, procps for memory inspection
 RUN apt-get update && \

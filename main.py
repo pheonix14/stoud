@@ -149,7 +149,7 @@ def api_start_stream():
             "stream_key": "",
             "enabled": True
         }]
-    elif destination_id and destination_id != "custom":
+    elif destination_id and destination_id not in ("custom", "all"):
         destinations = [
             destination for destination in settings.get("destinations", [])
             if destination.get("id") == destination_id and destination.get("enabled")

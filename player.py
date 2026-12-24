@@ -399,7 +399,7 @@ def inspect_media(url):
     # 2. Remote inspection via yt-dlp
     elif not is_local:
         try:
-            ydl_opts = {'quiet': True, 'no_warnings': True}
+            ydl_opts = {'quiet': True, 'no_warnings': True, 'js_runtimes': {'node': {}}}
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 data = ydl.extract_info(url, download=False)
                 if data:
@@ -473,7 +473,7 @@ def get_media_from_path(path):
 def extract_playlist_items(url):
     import yt_dlp
     add_log(f"Extracting playlist items for: {url}")
-    ydl_opts = {'extract_flat': True, 'quiet': True, 'no_warnings': True}
+    ydl_opts = {'extract_flat': True, 'quiet': True, 'no_warnings': True, 'js_runtimes': {'node': {}}}
     items = []
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         try:
@@ -508,6 +508,7 @@ def resolve_youtube_url(url):
         'quiet': True,
         'no_warnings': True,
         'noplaylist': True,
+        'js_runtimes': {'node': {}},
     }
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
         try:

@@ -330,13 +330,14 @@ async function initDashboard() {
         // 1. Populate Dest Ingest selector
         const destSelect = document.getElementById("destination-selector");
         destSelect.replaceChildren(new Option("-- Custom RTMP Ingest URL --", "custom"));
+        destSelect.add(new Option("All enabled destinations", "all"));
         savedDestinations.forEach(d => {
             destSelect.add(new Option(`${d.name} (${d.enabled ? "Enabled" : "Disabled"})`, d.id));
         });
         
         const firstEnabled = savedDestinations.find(d => d.enabled);
         if (firstEnabled) {
-            destSelect.value = firstEnabled.id;
+            destSelect.value = "all";
             applySavedDestination();
         }
 
@@ -488,7 +489,7 @@ async function startStream() {
         return;
     }
     
-    showToast("Launching Range Shard streaming engine...");
+        showToast("Starting continuous stream...");
     const startButton = document.getElementById("btn-start-stream");
     startButton.disabled = true;
     startButton.textContent = "Starting stream...";
