@@ -143,7 +143,7 @@ function renderDestinations() {
                 <input type="text" class="form-control d-url" style="padding: 0.4rem 0.8rem; font-size: 0.85rem; font-family: var(--font-mono)" placeholder="${urlPlaceholder}" value="${escapeHtml(d.rtmp_url)}">
             </td>
             <td>
-                <input type="password" class="form-control d-key" style="padding: 0.4rem 0.8rem; font-size: 0.85rem; font-family: var(--font-mono)" placeholder="${keyPlaceholder}" value="">
+                <input type="password" class="form-control d-key" autocomplete="new-password" style="padding: 0.4rem 0.8rem; font-size: 0.85rem; font-family: var(--font-mono)" placeholder="${keyPlaceholder}" value="">
                 ${d.stream_key_configured ? '<div style="font-size:0.7rem;color:#34d399;margin-top:0.2rem;">Saved</div>' : ''}
             </td>
             <td style="text-align: center; vertical-align: middle;">
