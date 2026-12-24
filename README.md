@@ -1,8 +1,8 @@
-# Stoud 3.5.0
+# Stoud 3.5.1
 
 Stoud is a self-hosted dashboard for scheduling and managing live video broadcasts. It uses Flask for the control panel and FFmpeg for media playback and RTMP delivery.
 
-## What changed in 3.5.0
+## What changed in 3.5.1
 
 - Keeps one RTMP output connection open while the source video advances through time-based segments.
 - Refreshes remote source URLs between segments and closes the relay after the queue ends.
